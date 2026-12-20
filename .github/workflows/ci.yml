@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run offline unit tests
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: python3 -B -m unittest discover -s tests -v
+
+      - name: Byte-compile sentinel modules
+        run: python3 -m py_compile sentinel/ai_reset_sentinel/*.py
+
+      - name: Check extension JavaScript syntax
+        run: |
+          set -euo pipefail
+          if [ -d extension ]; then
+            shopt -s nullglob
+            for file in extension/*.js; do
+              echo "node --check $file"
+              node --check "$file"
+            done
+          else
+            echo "No extension/ directory; skipping JS syntax check."
+          fi
+
+      - name: Guard against leaked local paths and secrets
+        run: |
+          set -euo pipefail
+          patterns='/home/[a-z_][a-z0-9_.-]*/|/Users/[A-Za-z0-9_.-]+/|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|-----BEGIN (RSA|OPENSSH|EC|PGP) PRIVATE KEY-----|discord(app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]{20,}'
+          if grep -RInE "$patterns" \
+            --exclude-dir=.git \
+            --exclude-dir=.github \
+            --exclude-dir=__pycache__ \
+            . ; then
+            echo "::error::Se encontraron rutas privadas o posibles secretos en archivos públicos. / Private paths or possible secrets found."
+            exit 1
+          fi
+          echo "OK: sin rutas privadas ni secretos detectados. / No private paths or secrets detected."

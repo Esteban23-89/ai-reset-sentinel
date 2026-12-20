@@ -1,0 +1,75 @@
+name: "Proponer fuente pública / Propose public source"
+description: "Sugiere un proveedor público de reinicios, cuotas o créditos. / Suggest a public provider source for resets, quotas or credits."
+title: "[Fuente / Source]: "
+labels: ["new-source"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por proponer una fuente. Solo se aceptan fuentes **públicas**, **de solo lectura** y sin cookies ni evasión anti-bot.
+        Thanks for proposing a source. Only **public**, **read-only** sources without cookies or anti-bot bypass are accepted.
+
+        No incluyas tokens, webhooks, correos ni rutas locales. / Do not include tokens, webhooks, emails or local paths.
+
+  - type: input
+    id: provider
+    attributes:
+      label: "Proveedor / Provider"
+      description: "Nombre del proveedor (p. ej. OpenAI, Anthropic, Google). / Provider name (e.g. OpenAI, Anthropic, Google)."
+      placeholder: "Nombre del proveedor / Provider name"
+    validations:
+      required: true
+
+  - type: input
+    id: official_url
+    attributes:
+      label: "URL oficial o rastreador / Official URL or tracker"
+      description: "Enlace público a la página oficial o al rastreador de la comunidad. / Public link to the official page or community tracker."
+      placeholder: "https://"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: source_type
+    attributes:
+      label: "Tipo de fuente / Source type"
+      options:
+        - "RSS"
+        - "Atom"
+        - "API pública / Public API"
+        - "Página HTML pública / Public HTML page"
+        - "Otro / Other"
+    validations:
+      required: true
+
+  - type: input
+    id: feed_url
+    attributes:
+      label: "URL del feed o endpoint (si aplica) / Feed or endpoint URL (if any)"
+      description: "Déjalo vacío si es una página HTML. / Leave empty for an HTML page."
+      placeholder: "https://"
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: "Evidencia de que es pública y de solo lectura / Evidence it is public and read-only"
+      description: "Explica cómo se accede sin iniciar sesión y sin cookies. / Explain how it is accessed without login or cookies."
+      placeholder: "La página responde 200 sin cabeceras de sesión. / The page returns 200 without session headers."
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: "Confirmaciones / Confirmations"
+      options:
+        - label: "La fuente es pública y no requiere iniciar sesión. / The source is public and requires no login."
+          required: true
+        - label: "La fuente no requiere cookies ni tokens. / The source requires no cookies or tokens."
+          required: true
+        - label: "La fuente no requiere evadir anti-bot, captchas ni límites de acceso. / The source requires no anti-bot, captcha or access-limit bypass."
+          required: true
+        - label: "La propuesta no incluye secretos, datos personales ni rutas locales. / This proposal includes no secrets, personal data or local paths."
+          required: true
+        - label: "Entiendo que el centinela solo lee y nunca escribe en el proveedor. / I understand the sentinel only reads and never writes to the provider."
+          required: true

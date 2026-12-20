@@ -1,0 +1,35 @@
+# Python bytecode & packaging
+__pycache__/
+*.py[cod]
+*.pyc
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+.pytest_cache/
+
+# Entornos virtuales
+.venv/
+venv/
+
+# Estado local, salidas generadas y artefactos temporales
+state*.json
+cc.json
+.lock
+*.sqlite3
+.cc-local/
+latest_alerts.json
+dashboard.html
+pruebas-temporales/
+
+# Secretos y claves locales
+.env
+.env.*
+*.gpg
+
+# Metadatos del sistema operativo y editores
+.DS_Store
+Thumbs.db
+*.swp
+*.swo

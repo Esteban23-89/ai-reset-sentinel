@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="AI Reset Sentinel — Alerta activa">
+  <title>AI Reset Sentinel — Alerta activa</title>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#111827" stroke="#ef4444" stroke-opacity="0.7" stroke-width="2"/>
+  <path d="M 48 22 A 19 19 0 1 1 32 13" fill="none" stroke="#f8fafc" stroke-width="4" stroke-linecap="round"/>
+  <path d="M 27 8 L 35 13 L 27 18" fill="none" stroke="#f8fafc" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="32" y1="21" x2="32" y2="25" stroke="#f8fafc" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="32" cy="19.5" r="2.4" fill="#ef4444"/>
+  <rect x="22" y="25" width="20" height="15" rx="4.5" fill="none" stroke="#f8fafc" stroke-width="3"/>
+  <!-- Red alert eyes -->
+  <circle cx="28" cy="32.5" r="2.5" fill="#ef4444"/>
+  <circle cx="36" cy="32.5" r="2.5" fill="#ef4444"/>
+</svg>

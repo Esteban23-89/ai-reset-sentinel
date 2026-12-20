@@ -1,0 +1,21 @@
+[Unit]
+Description=AI Reset Sentinel
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ai-reset-sentinel check --notify desktop
+Environment=PYTHONDONTWRITEBYTECODE=1
+StateDirectory=ai-reset-sentinel
+StateDirectoryMode=0700
+TimeoutStartSec=180
+NoNewPrivileges=yes
+# PrivateTmp and ProtectSystem require user namespaces in a user manager.
+PrivateTmp=yes
+ProtectSystem=strict
+MemoryMax=128M
+CPUQuota=25%
+LimitFSIZE=2M
+LimitCORE=0
+TasksMax=16
+UMask=0077
+Nice=15

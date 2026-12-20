@@ -1,0 +1,11 @@
+[Unit]
+Description=Check public quota reset announcements
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=15min
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

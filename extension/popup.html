@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI Reset Sentinel</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="" width="28" height="28" />
+        <div>
+          <h1>AI Reset Sentinel</h1>
+          <p class="subtitle">Solo lectura · cuotas y creditos gratis</p>
+        </div>
+      </div>
+      <span id="statusDot" class="dot dot-idle" aria-hidden="true"></span>
+    </header>
+
+    <section class="status" aria-live="polite">
+      <p id="statusLine" class="status-line">Cargando estado...</p>
+      <p id="statusDetail" class="status-detail"></p>
+    </section>
+
+    <section class="config">
+      <label for="endpointInput" class="label">Endpoint JSON</label>
+      <div class="input-row">
+        <input
+          id="endpointInput"
+          type="url"
+          inputmode="url"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="https://tu-espejo.github.io/ai-reset-sentinel/latest_alerts.json"
+          aria-describedby="endpointHint"
+        />
+        <button id="saveButton" type="button" class="btn btn-ghost">Guardar</button>
+      </div>
+      <p id="endpointHint" class="hint">
+        HTTPS publico o localhost. Solo se solicita permiso para el origen configurado.
+      </p>
+      <p id="configMessage" class="message" role="status"></p>
+    </section>
+
+    <section class="toolbar">
+      <label for="providerFilter" class="sr-only">Filtrar por proveedor</label>
+      <select id="providerFilter" aria-label="Filtrar por proveedor">
+        <option value="all">Todos los proveedores</option>
+      </select>
+      <button id="checkButton" type="button" class="btn btn-primary">Comprobar ahora</button>
+    </section>
+
+    <section class="alerts" aria-live="polite">
+      <div class="alerts-head">
+        <h2>Alertas</h2>
+        <span id="alertCount" class="count">0</span>
+      </div>
+      <ul id="alertList" class="alert-list"></ul>
+      <p id="emptyState" class="empty" hidden>No hay alertas para este filtro.</p>
+    </section>
+
+    <footer class="footer">
+      <p>Sin cuentas, cookies ni escritura en servicios externos. Datos publicos, solo lectura.</p>
+    </footer>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
