@@ -1,0 +1,51 @@
+name: Build Windows executable
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Windows executable
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: python -m pip install --disable-pip-version-check pyinstaller
+
+      - name: Create entry point
+        shell: pwsh
+        run: |
+          @'
+          from ai_reset_sentinel.cli import main
+
+          raise SystemExit(main())
+          '@ | Set-Content -Encoding utf8 ai_reset_sentinel_entry.py
+
+      - name: Build executable
+        run: >
+          python -m PyInstaller --onefile --console --name ai-reset-sentinel
+          --paths sentinel --clean --noconfirm ai_reset_sentinel_entry.py
+
+      - name: Smoke test
+        run: .\dist\ai-reset-sentinel.exe --help
+
+      - name: Upload executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-reset-sentinel-windows
+          path: dist/ai-reset-sentinel.exe
+          if-no-files-found: error
+          retention-days: 30

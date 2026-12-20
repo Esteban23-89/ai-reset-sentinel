@@ -106,6 +106,27 @@ def write(root, name, obj):
                 pass
 
 
+def _format_local_time(raw):
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        local = dt.astimezone(ZoneInfo("America/Santiago"))
+        months = ("", "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
+        zone = "CLST" if local.dst() else "CLT"
+        return f"{local.day:02d} {months[local.month]} {local.year} · {local.strftime('%H:%M')} {zone}"
+    except Exception:
+        return text
+
+
+def _strip_tco(text):
+    import re
+    return re.sub(r"\s*https?://t\.co/\S+", "", str(text or "")).strip()
+
+
 def _safe_href(url):
     text = str(url or "").strip()
     if text.startswith("https://") and not any(ch in text for ch in ' "\'<>\\\r\n\t'):
@@ -113,43 +134,128 @@ def _safe_href(url):
     return ""
 
 
-def _render_card(alert):
+def _quote_label(url):
+    text = str(url or "").strip()
+    if "x.com/" in text or "twitter.com/" in text:
+        parts = text.split("x.com/")[-1].split("twitter.com/")[-1].split("/")
+        handle = parts[0] if parts and parts[0] and parts[0] != "i" else ""
+        return f"Publicación original en X (@{handle})" if handle else "Publicación original en X (Twitter)"
+    if "news.ycombinator.com" in text:
+        return "Publicación en Hacker News"
+    return "Texto citado de la fuente"
+
+
+def _source_label(raw):
+    text = str(raw or "").strip().lower()
+    if text.startswith("airesetalert"):
+        return "airesetalert.com"
+    if text.startswith("geminireset"):
+        return "geminireset.com"
+    if text.startswith("hn-"):
+        return "Hacker News"
+    return str(raw or "fuente pública")
+
+
+def _render_card(alert, *, is_history=False):
     severity = str(alert.get("severity") or alert.get("urgencia") or "baja").lower()
     if severity not in {"critica", "alta", "media", "baja"}:
         severity = "baja"
-    provider = html.escape(str(alert.get("provider") or "ai"))
-    title = html.escape(str(alert.get("title") or "Sin título"))
-    summary = html.escape(str(alert.get("summary") or "").strip())
-    cat = html.escape(str(alert.get("categoria") or "").replace("_", " "))
-    conf = html.escape(str(alert.get("confianza") or alert.get("confidence") or "media"))
-    when = html.escape(str(alert.get("deadline_local") or alert.get("published_at") or ""))
-    source = html.escape(str(alert.get("source") or ""))
+    if is_history and severity in {"critica", "alta"}:
+        severity_cls = "history"
+        badge_text = "OCURRIDO"
+    else:
+        severity_cls = severity
+        badge_text = "PRÓXIMO" if severity == "critica" else severity.upper()
+    provider = html.escape(str(alert.get("provider") or "ai").upper())
+    raw_title = _strip_tco(alert.get("title") or "Sin título")
+    raw_summary = _strip_tco(alert.get("summary") or "")
+    if raw_summary.lower() == raw_title.lower():
+        raw_summary = ""
+    title = html.escape(raw_title)
+    summary = html.escape(raw_summary)
+    cat_map = {
+        "reinicio_global_inminente": "Reinicio anunciado",
+        "reinicio_global_reciente": "Reinicio completado",
+        "bono_o_credito_gratis": "Bono / crédito gratis",
+        "cambio_de_limite": "Cambio de límite",
+        "rumor_o_pista": "Rumor comunitario",
+        "incidente_o_noticia": "Estado / noticia",
+    }
+    conf_map = {
+        "alta": ("Fuente oficial", "conf-alta"),
+        "media": ("Vía rastreador", "conf-media"),
+        "baja": ("Rumor sin confirmar", "conf-baja"),
+    }
+    cat_raw = str(alert.get("categoria") or "").strip().lower()
+    cat = html.escape(cat_map.get(cat_raw, cat_raw.replace("_", " ")))
+    conf_raw = str(alert.get("confianza") or alert.get("confidence") or "media").strip().lower()
+    conf_label, conf_cls = conf_map.get(conf_raw, ("Vía rastreador", "conf-media"))
+    when_raw = alert.get("deadline_local") or _format_local_time(alert.get("published_at"))
+    when = html.escape(str(when_raw or ""))
+    source = html.escape(_source_label(alert.get("source")))
     href = _safe_href(alert.get("source_url") or alert.get("url"))
-    link_html = f'<a class="btn" href="{href}" target="_blank" rel="noopener noreferrer">Ver fuente ↗</a>' if href else ""
-    summary_html = f'<p class="summary">{summary}</p>' if summary else ""
+    link_html = f'<a class="btn" href="{href}" target="_blank" rel="noopener noreferrer">Abrir fuente ↗</a>' if href else ""
+    quote_title = html.escape(_quote_label(alert.get("source_url") or alert.get("url")))
+    summary_html = (
+        f'<blockquote class="quote"><span class="quote-lbl">{quote_title}</span>“{summary}”</blockquote>'
+        if summary else ""
+    )
     deadline_html = f'<span class="deadline">Plazo: {html.escape(str(alert["deadline_local"]))}</span>' if alert.get("deadline_local") else ""
     return (
-        f'<article class="card sev-{severity}">'
+        f'<article class="card sev-{severity_cls}">'
         f'<div class="card-top"><span class="pill prov">{provider}</span>'
-        f'<span class="pill badge-{severity}">{severity.upper()}</span>'
+        f'<span class="pill badge-{severity_cls}">{badge_text}</span>'
         f'<span class="pill muted">{cat}</span>'
-        f'<span class="conf">confianza: {conf}</span></div>'
+        f'<span class="pill {conf_cls}">{conf_label}</span></div>'
         f'<h2>{title}</h2>'
         f'{deadline_html}'
         f'{summary_html}'
-        f'<div class="card-foot"><small>{source} · {when}</small>{link_html}</div>'
+        f'<div class="card-foot"><div class="chips">'
+        f'<span class="chip">Fuente: {source}</span>'
+        f'<span class="chip time">{when}</span>'
+        f'</div>{link_html}</div>'
         f'</article>'
     )
 
 
+def _dedupe_alerts(alerts):
+    seen = {}
+    rank = {"critica": 0, "alta": 1, "media": 2, "baja": 3}
+    for alert in alerts:
+        # Group legacy/new duplicate entries pointing to the same source URL or tweet.
+        dedupe_key = str(alert.get("source_url") or alert.get("url") or alert.get("key") or "")
+        if not dedupe_key:
+            dedupe_key = str(alert.get("title") or "") + "|" + str(alert.get("published_at") or "")
+        prev = seen.get(dedupe_key)
+        if prev is None:
+            seen[dedupe_key] = alert
+        else:
+            prev_r = rank.get(str(prev.get("severity") or "baja").lower(), 3)
+            cur_r = rank.get(str(alert.get("severity") or "baja").lower(), 3)
+            if cur_r < prev_r:
+                seen[dedupe_key] = alert
+    return list(seen.values())
+
+
 def dashboard(payload):
-    alerts = list(payload.get("alerts") or [])
-    resets = [a for a in alerts if str(a.get("categoria") or "") in {"reinicio_global_inminente", "reinicio_global_reciente"} or str(a.get("severity") or "").lower() in {"critica", "alta"}]
-    other = [a for a in alerts if a not in resets]
-    rumors = [a for a in other if str(a.get("categoria") or "") in {"rumor_o_pista", "incidente_o_noticia"}]
+    alerts = _dedupe_alerts(list(payload.get("alerts") or []))
+    upcoming = [
+        a for a in alerts
+        if str(a.get("categoria") or "").lower() == "reinicio_global_inminente"
+    ]
+    history = [
+        a for a in alerts
+        if a not in upcoming and (
+            str(a.get("categoria") or "").lower() in {"reinicio_global_reciente", "bono_o_credito_gratis"}
+            or str(a.get("severity") or "").lower() in {"critica", "alta"}
+        )
+    ]
+    other = [a for a in alerts if a not in upcoming and a not in history]
+    rumors = [a for a in other if str(a.get("categoria") or "").lower() in {"rumor_o_pista", "incidente_o_noticia"}]
     info = [a for a in other if a not in rumors]
-    generated = html.escape(str(payload.get("generated_at") or ""))
-    reset_cards = "".join(_render_card(a) for a in resets) or '<div class="empty">Sin reinicios globales activos en este corte.</div>'
+    generated = html.escape(_format_local_time(payload.get("generated_at")))
+    upcoming_cards = "".join(_render_card(a) for a in upcoming) or '<div class="empty">Sin reinicios globales pendientes o anunciados por ahora.</div>'
+    history_cards = "".join(_render_card(a, is_history=True) for a in history) or '<div class="empty">Sin reinicios ocurridos en este corte.</div>'
     info_cards = "".join(_render_card(a) for a in info)
     rumor_cards = "".join(_render_card(a) for a in rumors)
     info_section = f'<section><h3>Cambios de límite y avisos ({len(info)})</h3><div class="grid">{info_cards}</div></section>' if info else ""
@@ -171,25 +277,33 @@ def dashboard(payload):
         ".kpi{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px;}"
         ".kpi b{display:block;font-size:1.55rem;line-height:1.1;margin-bottom:4px;}"
         ".kpi span{color:var(--muted);font-size:.8rem;}"
-        ".kpi.hot{border-color:rgba(239,68,68,.55);}.kpi.hot b{color:#fca5a5;}"
-        "h3{margin:22px 0 12px;font-size:.92rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);}"
+        ".kpi.hot{border-color:rgba(245,158,11,.6);}.kpi.hot b{color:#fcd34d;}"
+        "h3{margin:22px 0 12px;font-size:.9rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);}"
         ".grid{display:grid;grid-template-columns:1fr;gap:12px;}"
         ".card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px;}"
         ".card.sev-critica{border-color:rgba(239,68,68,.85);box-shadow:0 0 0 1px rgba(239,68,68,.2) inset;}"
-        ".card.sev-alta{border-color:rgba(245,158,11,.7);}"
+        ".card.sev-alta{border-color:rgba(245,158,11,.75);}"
+        ".card.sev-history{border-color:rgba(148,163,184,.25);opacity:.92;}"
         ".card-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;}"
         ".pill{font-size:.7rem;font-weight:700;padding:3px 9px;border-radius:999px;letter-spacing:.03em;}"
         ".prov{background:rgba(56,189,248,.14);color:#7dd3fc;text-transform:uppercase;}"
         ".badge-critica{background:rgba(239,68,68,.2);color:#fca5a5;}"
         ".badge-alta{background:rgba(245,158,11,.2);color:#fcd34d;}"
+        ".badge-history{background:rgba(34,197,94,.16);color:#86efac;}"
         ".badge-media{background:rgba(148,163,184,.16);color:#cbd5e1;}"
         ".badge-baja{background:rgba(34,197,94,.14);color:#86efac;}"
         ".muted{background:#1e293b;color:var(--muted);font-weight:500;}"
-        ".conf{margin-left:auto;color:var(--muted);font-size:.72rem;}"
-        "h2{margin:0 0 6px;font-size:1.05rem;font-weight:650;}"
-        ".deadline{display:inline-block;margin:2px 0 8px;padding:3px 10px;border-radius:8px;background:rgba(239,68,68,.18);color:#fecaca;font-size:.82rem;font-weight:600;}"
-        ".summary{margin:4px 0 12px;color:#cbd5e1;font-size:.88rem;white-space:pre-wrap;}"
-        ".card-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:.78rem;}"
+        ".conf-alta{margin-left:auto;background:rgba(34,197,94,.16);color:#86efac;border:1px solid rgba(34,197,94,.35);}"
+        ".conf-media{margin-left:auto;background:rgba(56,189,248,.12);color:#7dd3fc;border:1px solid rgba(56,189,248,.3);}"
+        ".conf-baja{margin-left:auto;background:rgba(245,158,11,.14);color:#fcd34d;border:1px solid rgba(245,158,11,.35);}"
+        "h2{margin:0 0 8px;font-size:1.08rem;font-weight:700;}"
+        ".deadline{display:inline-block;margin:2px 0 8px;padding:3px 10px;border-radius:8px;background:rgba(245,158,11,.18);color:#fde68a;font-size:.82rem;font-weight:600;}"
+        ".quote{margin:8px 0 14px;padding:10px 14px;border-left:3px solid #38bdf8;background:rgba(15,23,42,.85);border-radius:0 10px 10px 0;color:#e2e8f0;font-size:.9rem;}"
+        ".quote-lbl{display:block;font-size:.7rem;text-transform:uppercase;letter-spacing:.05em;color:#7dd3fc;font-weight:700;margin-bottom:4px;}"
+        ".card-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}"
+        ".chips{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}"
+        ".chip{font-size:.8rem;color:#cbd5e1;background:#0f172a;border:1px solid #334155;border-radius:8px;padding:4px 10px;}"
+        ".chip.time{color:#f8fafc;border-color:#475569;font-variant-numeric:tabular-nums;}"
         ".btn{color:#7dd3fc;text-decoration:none;font-weight:600;padding:5px 11px;border-radius:8px;border:1px solid rgba(56,189,248,.35);background:rgba(56,189,248,.08);}"
         ".btn:hover{background:rgba(56,189,248,.18);}"
         ".empty{padding:18px;border:1px dashed var(--line);border-radius:12px;color:var(--muted);font-size:.9rem;}"
@@ -209,12 +323,13 @@ def dashboard(payload):
         f'<p class="sub">Solo lectura · actualizado {generated} · contenido externo no ejecutable</p>'
         '</div></div></header>'
         '<div class="kpis">'
-        f'<div class="kpi hot"><b>{len(resets)}</b><span>Reinicios / Prioridad alta</span></div>'
-        f'<div class="kpi"><b>{len(info)}</b><span>Cambios y avisos</span></div>'
+        f'<div class="kpi hot"><b>{len(upcoming)}</b><span>Próximos / anunciados</span></div>'
+        f'<div class="kpi"><b>{len(history)}</b><span>Historial de reinicios</span></div>'
         f'<div class="kpi"><b>{len(rumors)}</b><span>Rumores y noticias</span></div>'
         f'<div class="kpi"><b>15m</b><span>Frecuencia de chequeo</span></div>'
         '</div>'
-        f'<section><h3>Reinicios globales y alertas prioritarias ({len(resets)})</h3><div class="grid">{reset_cards}</div></section>'
+        f'<section><h3>Reinicios anunciados / próximos ({len(upcoming)})</h3><div class="grid">{upcoming_cards}</div></section>'
+        f'<section><h3>Historial (ya ocurrieron) ({len(history)})</h3><div class="grid">{history_cards}</div></section>'
         f'{info_section}{rumor_section}'
         '<footer>AI Reset Sentinel · 0 MB RAM en reposo (systemd timer) · Sin cookies ni scraping evasivo</footer>'
         '</div></body></html>'

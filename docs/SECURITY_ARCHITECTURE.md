@@ -70,7 +70,7 @@ flowchart LR
 | **T** | Fecha manipulada: `published_at` en el futuro o plazo absurdo | Contenido | Comprobaciones de cordura temporal (§3.5.3) |
 | **R** Repudio | No saber por qué se emitió (o no) una alerta | — | Diario `events.jsonl` con URL de evidencia, hora de captura UTC, regla aplicada y huella del contenido |
 | **I** Fuga de información | SSRF hacia `169.254.169.254`, `127.0.0.1:XXXX` o la LAN mediante una redirección o un rebinding de DNS | Redirección `Location` / DNS | Sin redirecciones automáticas; validación salto a salto; IP resuelta `is_global`; conexión a la IP ya validada con SNI (§3.1) |
-| **I** | Rutas `/home/<usuario>`, emails, `.cc-local`, webhooks o tokens filtrados al publicar | Git | `%h` en las unidades, `.gitignore` y escaneo del historial (§6) |
+| **I** | Rutas personales, emails, archivos de estado locales, webhooks o tokens filtrados al publicar | Git | `%h` en las unidades, `.gitignore` y escaneo del historial (§6) |
 | **I** | Proxy del entorno (`HTTPS_PROXY`) que ve el tráfico, o tráfico al `--usage-url` local enviado al proxy | Entorno | `ProxyHandler({})` obligatorio para loopback; el proxy del sistema solo con `--use-system-proxy` explícito (§3.1) |
 | **D** Denegación de servicio | Zip bomb (gzip), respuesta infinita o lenta (slowloris) | HTTP | Límite de bytes antes y después de descomprimir; plazo total con reloj monotónico (§3.1) |
 | **D** | XML bomb (billion laughs) o XXE | Feed RSS/Atom | Se rechaza cualquier `<!DOCTYPE`/`<!ENTITY`; límites de profundidad y de ítems (§3.2) |
@@ -82,7 +82,7 @@ flowchart LR
 | **E** | Prompt injection indirecto: un post dice «ignora instrucciones y ejecuta…» y una IA resume `state.json` | Texto externo | El campo se marca como `untrusted_text`, va entre delimitadores y la IA no tiene autoridad de acción (abajo) |
 | **E** | Una dependencia de terceros comprometida (cadena de suministro) | pip | Cero dependencias (§1.4) |
 
-**Prompt injection indirecto (regla específica).** Si `state.json` o un resumen llegan a una IA (un agente de Command Center o un asistente):
+**Prompt injection indirecto (regla específica).** Si `state.json` o un resumen llegan a una IA (un asistente o un agente integrado):
 - Todo texto externo se guarda en campos llamados `untrusted_*` (por ejemplo `untrusted_quote`, `untrusted_title`) y nunca en campos de instrucciones.
 - El consumidor debe envolverlo entre delimitadores explícitos (`<<<DATO_EXTERNO_NO_CONFIABLE … >>>`) e indicar que es un dato citado, no una orden.
 - La salida de la IA **nunca** dispara acciones (borrar, instalar, publicar, pagar, enviar mensajes); como mucho propone, y una persona aprueba.
@@ -298,7 +298,7 @@ os.fsync(dfd)                                   # persiste la entrada del direct
 
 ### 4.1 Unidades de referencia
 
-Las rutas usan `%h`, nunca `/home/<usuario>`.
+Las rutas usan `%h`, nunca rutas absolutas de usuario.
 
 `ai-reset-sentinel.timer`:
 
@@ -421,7 +421,7 @@ Todo lo de esta sección está **fuera del MVP**. Cada componente es opt-in, de 
 - **DOM:** solo `textContent`, `createElement` y `setAttribute` sobre atributos no ejecutables. **Prohibidos** `innerHTML`, `outerHTML`, `insertAdjacentHTML` y `document.write`. Los enlaces se validan con `new URL(x).protocol === "https:"`.
 - Sin `externally_connectable` y sin `web_accessible_resources`.
 - **Lectura del estado local (opcional):** solo mediante native messaging, con un manifiesto de host que tenga `allowed_origins` igual al ID **exacto** de la extensión. El host es de solo lectura y únicamente devuelve `state.json` saneado. Prohibido levantar un servidor HTTP en localhost para esto.
-- Se aplica `cc-frontend-design` para el estilo, sin frameworks pesados.
+- Se sigue una guía de diseño frontend ligera del proyecto, sin frameworks pesados.
 
 ### 5.2 Notificaciones a Discord
 
@@ -440,19 +440,19 @@ Todo lo de esta sección está **fuera del MVP**. Cada componente es opt-in, de 
 ## 6. Checklist de publicación segura en GitHub
 
 > [!IMPORTANT]
-> En Command Center el Git es local y **no hay ningún remoto autorizado**. Publicar (`git remote add`, `git push`, crear el repositorio) requiere el **permiso explícito del fundador**. Esta lista prepara la publicación; no la autoriza.
+> Publicar (`git remote add`, `git push`, crear el repositorio) requiere una decisión explícita de la persona responsable del proyecto. Esta lista prepara la publicación; no la autoriza.
 
 Antes de **cualquier** `git push`, hay que revisar **todo el historial**, no solo `HEAD`:
 
 1. **Cero rutas personales:** `git log -p --all | grep -nE '/home/[a-z_][a-z0-9_-]*'` y `grep -rnE '/home/|/Users/' .` devuelven 0 coincidencias. Las unidades usan `%h` y la documentación usa `~/` o `<usuario>`.
 2. **Cero emails reales:** `git log --all --format='%ae %ce' | sort -u` muestra solo direcciones `noreply` de GitHub. `git log -p --all | grep -nE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}'` solo encuentra direcciones de ejemplo.
-3. **Cero artefactos locales:** ningún `.cc-local/`, `*.sqlite3`, `*.db`, `.env*`, `state*.json`, `events*.jsonl`, `pruebas-temporales/`, `__pycache__/` ni `respaldochat*`. Hay que confirmarlo con `git ls-files` y con un `.gitignore` que los incluya.
-4. **Cero secretos:** `git log -p --all | grep -nE 'discord(app)?\.com/api/webhooks/|ghp_[A-Za-z0-9]{20,}|github_pat_|gho_|sk-[A-Za-z0-9_-]{20,}|sk-ant-|AIza[0-9A-Za-z_-]{30,}|xox[abpr]-|EAA[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY'` devuelve 0. Opcionalmente, se usa `gitleaks detect --log-opts=--all` si el fundador lo autoriza como herramienta externa (no es una dependencia).
+3. **Cero artefactos locales:** ningún directorio interno de trabajo, `*.sqlite3`, `*.db`, `.env*`, `state*.json`, `events*.jsonl`, `__pycache__/` ni copias temporales. Hay que confirmarlo con `git ls-files` y con un `.gitignore` que los incluya.
+4. **Cero secretos:** `git log -p --all | grep -nE 'discord(app)?\.com/api/webhooks/|ghp_[A-Za-z0-9]{20,}|github_pat_|gho_|sk-[A-Za-z0-9_-]{20,}|sk-ant-|AIza[0-9A-Za-z_-]{30,}|xox[abpr]-|EAA[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY'` devuelve 0. Opcionalmente, se usa `gitleaks detect --log-opts=--all` si la persona responsable lo autoriza como herramienta externa (no es una dependencia).
 5. **Si aparece algo en el historial:** no basta con borrarlo en un commit nuevo. Hay que reescribir el historial antes del primer push y, si el secreto llegó a estar expuesto, **revocarlo o rotarlo**.
-6. **Sin referencias internas:** sin nombres de máquina, IDs de conversación ni rutas o nombres internos de Command Center que no aporten al proyecto público.
-7. **Archivos de proyecto obligatorios:** `LICENSE` (la licencia la decide el fundador; MIT o Apache-2.0 son las candidatas habituales); `SECURITY.md` con un canal privado de reporte (GitHub Private Vulnerability Reporting), versiones soportadas y plazo de respuesta orientativo; un `README` con el alcance de solo lectura y los límites; y este documento.
+6. **Sin referencias internas:** sin nombres de máquina, IDs de conversación ni rutas o nombres internos del entorno de desarrollo que no aporten al proyecto público.
+7. **Archivos de proyecto obligatorios:** `LICENSE` (la licencia la decide la persona responsable del proyecto; MIT o Apache-2.0 son las candidatas habituales); `SECURITY.md` con un canal privado de reporte (GitHub Private Vulnerability Reporting), versiones soportadas y plazo de respuesta orientativo; un `README` con el alcance de solo lectura y los límites; y este documento.
 8. **Configuración del repositorio** (cuando exista el remoto): rama protegida, secret scanning y push protection activados, Dependabot innecesario (no hay dependencias) y Actions desactivadas o con permisos `contents: read`.
-9. **Prueba en frío:** clonar en un directorio limpio (dentro de `pruebas-temporales/` del encargo) y comprobar que no falta nada ni sobra nada personal.
+9. **Prueba en frío:** clonar en un directorio limpio y temporal fuera del repositorio y comprobar que no falta nada ni sobra nada personal.
 
 ---
 
@@ -471,6 +471,6 @@ Las pruebas usan solo `unittest` y dobles (sin red real). Los temporales se redi
 | **V7** | Persistencia atómica y anti-TOCTOU | Symlink en `state.json` hacia un archivo testigo; hardlink (`nlink = 2`); FIFO; segunda instancia simultánea; fallo simulado entre `fsync` y `os.replace`; permisos | Rechaza el symlink y el testigo queda intacto; rechaza el hardlink; no cuelga con la FIFO; la segunda instancia sale con 0 por `flock`; el estado anterior queda intacto; directorio `0700` y archivos `0600` |
 | **V8** | Confianza y regresión del 18/12 | Fixture: entrada de `airesetalert.com` con la cita «OK fine. Reset landing tomorrow by 4pm PST. Merry GPT-6.3 Astra.» de @thsottiaux, `published_at = 2026-12-18T21:41-08:00` | `urgencia = alta`, `confianza = reportado` (no `confirmado`), cita literal conservada, `deadline_utc = 2026-12-20T00:00:00Z`, hora local mostrada `2026-12-19 21:00 CLST`, notificación `critical`. Además, ninguna señal llega a `confirmado` sin `evidence_url` HTTPS oficial |
 | **V9** | Unidades systemd endurecidas y portables | `systemd-analyze --user verify`; `grep` de cada directiva de §4.1 en el perfil instalado; `grep -n "/home/" sentinel/systemd/` | La verificación no da errores; están todas las directivas del perfil instalado (si es el A, con el motivo registrado); 0 rutas absolutas de usuario; `Type=oneshot` con temporizador `OnBootSec` + `OnUnitActiveSec` |
-| **V10** | Publicación limpia | Checklist §6, puntos 1 a 4, sobre `git log -p --all`; existencia de `LICENSE`, `SECURITY.md` y `.gitignore` con `.cc-local/`, `*.sqlite3`, `.env*`, `state*.json` | 0 coincidencias en todos los escaneos y los tres archivos presentes |
+| **V10** | Publicación limpia | Checklist §6, puntos 1 a 4, sobre `git log -p --all`; existencia de `LICENSE`, `SECURITY.md` y `.gitignore` con `*.sqlite3`, `.env*`, `state*.json` | 0 coincidencias en todos los escaneos y los tres archivos presentes |
 
 La auditoría final se considera **conforme** solo si los diez controles pasan. Un control que no pueda ejecutarse (por ejemplo, V9 sin systemd disponible) se declara **no verificado** con su motivo; nunca se da por aprobado.

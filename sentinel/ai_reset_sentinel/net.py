@@ -9,6 +9,8 @@ import threading
 from contextlib import contextmanager
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
+from .sources import PUBLIC_HOSTS
+
 MAX_BYTES = 1536 * 1024
 MAX_UNPACKED = 3 * 1024 * 1024
 LOCAL = {"127.0.0.1", "::1", "localhost"}
@@ -76,15 +78,26 @@ def deadline(seconds):
         signal.signal(signal.SIGALRM, previous)
 
 
-def fetch(url, *, timeout=8, local=False, payload=None):
+def fetch(url, *, timeout=8, local=False, payload=None, max_bytes=None, follow_redirects=True):
     limit = 256 * 1024 if local else MAX_BYTES
-    redirects = 0 if local or payload is not None else 2
+    unpacked_limit = limit if local else MAX_UNPACKED
+    if max_bytes is not None:
+        if max_bytes <= 0:
+            raise ValueError("límite inválido")
+        limit = min(limit, max_bytes)
+        unpacked_limit = min(unpacked_limit, max_bytes)
+    public = not local and payload is None
+    redirects = 2 if public and follow_redirects else 0
     headers = {"User-Agent": "ai-reset-sentinel/0.1 (+read-only)", "Accept-Encoding": "gzip"}
     if payload is not None:
         headers["Content-Type"] = "application/json"
     with deadline(timeout):
         for hop in range(redirects + 1):
             p = validate_url(url, local=local)
+            if public and (p.port not in (None, 443) or not any(
+                    p.hostname == host or p.hostname.endswith("." + host)
+                    for host in PUBLIC_HOSTS)):
+                raise ValueError("fuente o puerto no permitido")
             cls = http.client.HTTPSConnection if p.scheme == "https" else http.client.HTTPConnection
             port = p.port or (443 if p.scheme == "https" else 80)
             addresses = resolve(p.hostname, port, local)
@@ -119,6 +132,6 @@ def fetch(url, *, timeout=8, local=False, payload=None):
                     if len(data) > limit:
                         raise ValueError("descarga demasiado grande")
                     return unpack(data, response.getheader("Content-Encoding", "").lower(),
-                                  limit if local else MAX_UNPACKED)
+                                  unpacked_limit)
             finally:
                 conn.close()

@@ -11,6 +11,7 @@ from unittest.mock import patch, Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sentinel"))
 from ai_reset_sentinel import cli, net, notifier, parsers, quota_bridge, state
+from ai_reset_sentinel.update_check import check_for_update
 from ai_reset_sentinel.classifier import classify
 
 DATE = "2026-12-19T05:41:00Z"
@@ -137,14 +138,35 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(net.validate_url("http://[::1]:4321/", local=True).hostname, "::1")
 
     def test_redirect(self):
-        with patch.object(net, "resolve", return_value=[]), patch.object(
-                net.http.client, "HTTPSConnection") as conn:
-            response = conn.return_value.getresponse.return_value.__enter__.return_value
-            response.status = 302
-            response.getheader.return_value = "http://example.org/"
+        for target in ("http://github.com/", "https://github.com.example.org/",
+                       "https://fakegithub.com/", "https://api.github.com:8443/"):
+            with self.subTest(target=target), patch.object(net, "resolve") as resolve, patch.object(
+                    net.http.client, "HTTPSConnection") as conn:
+                response = conn.return_value.getresponse.return_value.__enter__.return_value
+                response.status = 302
+                response.getheader.return_value = target
+                with self.assertRaises(ValueError):
+                    net.fetch("https://github.com/")
+                resolve.assert_called_once_with("github.com", 443, False)
+                self.assertEqual(conn.call_count, 1)
+
+    def test_public_port(self):
+        with patch.object(net, "resolve") as resolve:
             with self.assertRaises(ValueError):
-                net.fetch("https://example.org/")
-            self.assertEqual(conn.call_count, 1)
+                net.fetch("https://github.com:8443/")
+            resolve.assert_not_called()
+
+    def test_allowed_destinations(self):
+        with patch.object(net, "resolve"), patch.object(net.http.client, "HTTPSConnection") as conn:
+            response = conn.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.getheader.return_value = ""
+            response.read.return_value = b"ok"
+            for source in cli.SOURCES:
+                self.assertEqual(net.fetch(source.url), b"ok")
+            self.assertEqual(net.fetch("https://raw.githubusercontent.com:443/"), b"ok")
+            self.assertEqual(net.fetch("https://example.org:8443/", payload=b"{}"), b"ok")
+            self.assertEqual(net.fetch("https://localhost:4321/", local=True), b"ok")
 
     def test_gzip(self):
         with self.assertRaises(ValueError):
@@ -187,6 +209,47 @@ class Boundaries(unittest.TestCase):
         body = notifier.message(alert, late, 35, "recordatorio")[1]
         self.assertIn("saldo 65%", body)
         self.assertIn("119 min", body)
+
+
+class Updates(unittest.TestCase):
+    url = "https://github.com/Esteban23-89/ai-reset-sentinel/releases/tag/v0.10.0"
+
+    def metadata(self, url):
+        return json.dumps({"tag_name": "v0.10.0", "html_url": url}).encode()
+
+    def test_new_release(self):
+        with patch.object(net, "fetch", return_value=self.metadata(self.url)) as get:
+            self.assertEqual(check_for_update("0.2.0"), {
+                "update_available": True, "latest": "v0.10.0", "url": self.url})
+            get.assert_called_once_with(
+                "https://api.github.com/repos/Esteban23-89/ai-reset-sentinel/releases/latest",
+                timeout=3, max_bytes=128 * 1024, follow_redirects=False)
+
+    def test_current(self):
+        for version in ("v0.10.0", "1.0.0"):
+            result = check_for_update(version, fetcher=Mock(return_value=self.metadata(self.url)))
+            self.assertFalse(result["update_available"])
+
+    def test_network_error(self):
+        self.assertIsNone(check_for_update("0.2.0", fetcher=Mock(side_effect=TimeoutError)))
+
+    def test_invalid_metadata(self):
+        for raw in (self.metadata(self.url.replace("github.com", "github.com.example.org")),
+                    self.metadata("javascript:alert(1)"), self.metadata(self.url + "/asset"),
+                    self.metadata(self.url) + b" " * 131072, b"{}", b"invalid"):
+            self.assertIsNone(check_for_update("0.2.0", fetcher=Mock(return_value=raw)))
+        get = Mock()
+        self.assertIsNone(check_for_update("0.2.0", "../other/repo", get))
+        get.assert_not_called()
+
+    def test_metadata_limits(self):
+        with patch.object(net, "resolve"), patch.object(net.http.client, "HTTPSConnection") as conn:
+            response = conn.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.getheader.return_value = "gzip"
+            response.read.return_value = gzip.compress(self.metadata(self.url) + b" " * 131072)
+            self.assertIsNone(check_for_update("0.2.0"))
+            response.read.assert_called_once_with(131073)
 
 
 class Offline(unittest.TestCase):

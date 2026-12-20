@@ -1,6 +1,14 @@
 from dataclasses import dataclass
 
 
+# Public feeds and their redirect destinations. Match whole DNS labels only.
+PUBLIC_HOSTS = (
+    "github.com", "githubusercontent.com", "airesetalert.com", "geminireset.com",
+    "status.openai.com", "status.claude.com", "status.anthropic.com",
+    "blog.google", "hn.algolia.com",
+)
+
+
 @dataclass(frozen=True)
 class Source:
     id: str

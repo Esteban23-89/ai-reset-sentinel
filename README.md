@@ -1,11 +1,62 @@
 # AI Reset Sentinel
 
+[![Versión v0.2.0](https://img.shields.io/badge/Versi%C3%B3n-v0.2.0-blue.svg)](#instalaci%C3%B3n-f%C3%A1cil)
 [![Python 3.11+ stdlib](https://img.shields.io/badge/Python-3.11%2B%20stdlib-3776AB?logo=python&logoColor=white)](#instalaci%C3%B3n-en-3-pasos-linux--systemd)
 [![0 MB RAM en reposo](https://img.shields.io/badge/RAM%20en%20reposo-0%20MB-2ea44f)](#instalaci%C3%B3n-en-3-pasos-linux--systemd)
 [![Solo lectura](https://img.shields.io/badge/Seguridad-Solo%20lectura-0A66C2)](#garant%C3%ADa-de-seguridad-de-solo-lectura)
 [![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-yellow.svg)](LICENSE)
 
 **Centinela local, ligero y de solo lectura que detecta reinicios globales de cuota y anuncios oficiales de créditos gratuitos de Google Gemini / Antigravity, OpenAI Codex / ChatGPT y Anthropic Claude, convierte automáticamente `PST`/`PDT`/`PT`/`UTC` a tu hora local y te avisa mediante notificaciones nativas de escritorio.**
+
+---
+
+## ¿Qué hace? · ¿Qué NO hace?
+
+| ✅ Sí hace | ❌ NO hace |
+| --- | --- |
+| **Solo lee páginas públicas de internet**: blogs, páginas de estado, releases, rastreadores públicos y señales comunitarias abiertas. | **No pide contraseñas, cookies ni tokens**: nunca inicia sesión en Google, OpenAI, Anthropic ni en ninguna red social. |
+| Convierte horas `PST`/`PDT`/`PT`/`UTC` a **tu hora local** y te avisa con una **notificación de escritorio**. | **No envía tus datos a ningún lado**: todo se guarda en tu equipo. Solo sale a internet la consulta a fuentes públicas (y el webhook únicamente si tú lo configuras). |
+| Corre cada 15 minutos con un temporizador del sistema (**0 MB de RAM en reposo**): arranca, revisa, avisa y termina. | **No modifica cuentas**, no compra ni paga nada, no evita captchas y no usa scraping con sesión. |
+| Es **ligero y gratuito**: Python estándar, sin dependencias externas y licencia MIT. | **No inventa datos**: cada alerta muestra su fuente y su nivel de confianza; un rumor no se presenta como confirmado. |
+
+## Instalación fácil
+
+### Linux (recomendado, un solo comando)
+
+```bash
+git clone https://github.com/<tu-usuario>/ai-reset-sentinel.git
+cd ai-reset-sentinel
+./install.sh
+```
+
+`./install.sh` **no usa `sudo`**. Instala el comando en `~/.local/bin`, copia las unidades de `systemd --user`, activa el temporizador de 15 minutos, añade el icono SVG y el acceso directo en **Utilidades**, y añade el icono de bandeja si tienes `gi` + `AyatanaAppIndicator3` (opcional).
+
+- Desinstalar todo: `./install.sh --uninstall`
+- Instalar sin activar el temporizador: `./install.sh --no-autostart`
+- Ayuda: `./install.sh --help`
+
+### Windows (ejecutable `.exe`)
+
+1. Abre la pestaña **Releases** del repositorio y descarga `ai-reset-sentinel.exe`.
+2. Ejecútalo desde la terminal, por ejemplo: `ai-reset-sentinel.exe check --dry-run --notify stdout`.
+
+> **Aviso honesto:** si todavía no ves ninguna Release publicada, es porque aún no existe una release oficial. El `.exe` se compila automáticamente con GitHub Actions en la pestaña **Actions** (workflow *Build Windows executable*, artefacto `ai-reset-sentinel-windows`) al empujar una etiqueta `v*` o al lanzarlo a mano. También puedes usarlo ya con Python 3.11+:
+>
+> ```powershell
+> python -m pip install --user ./sentinel
+> ai-reset-sentinel check --dry-run --notify stdout
+> ```
+
+### Chrome / Edge (extensión gratuita, sin pasar por la Chrome Web Store)
+
+No hace falta pagar ni publicar nada en la tienda: la extensión vive en la carpeta [`extension/`](extension/) del repositorio.
+
+1. Descarga o clona este repositorio.
+2. Abre `chrome://extensions` (o `edge://extensions`) y activa **Modo de desarrollador**.
+3. Pulsa **Cargar descomprimida** y elige la carpeta `extension/`.
+4. Abre el icono de la extensión, pega la URL HTTPS de tu `latest_alerts.json` y pulsa **Guardar** y **Comprobar ahora**.
+
+Más detalle en [`extension/README.md`](extension/README.md).
 
 ---
 
@@ -64,25 +115,33 @@ flowchart LR
 
 > **Requisitos:** Linux con `systemd --user`, Python `>= 3.11` y `libnotify` (`notify-send`) para avisos de escritorio.
 
-### Paso 1 — Clonar e instalar el paquete en tu usuario
+### Paso 1 — Clonar e instalar con el instalador automático
 
 ```bash
 git clone https://github.com/<tu-usuario>/ai-reset-sentinel.git
 cd ai-reset-sentinel
+./install.sh
+```
+
+El instalador copia el programa en `~/.local/share/ai-reset-sentinel`, crea el comando en `~/.local/bin`, instala iconos y acceso directo, y deja listas las unidades `systemd --user`. Si prefieres hacerlo a mano con `pip`:
+
+```bash
 python3 -m pip install --user --no-build-isolation ./sentinel
 ```
 
-*(Si prefieres no instalar con `pip`, también puedes ejecutarlo directamente desde el repositorio con `PYTHONPATH=sentinel python3 -m ai_reset_sentinel`.)*
+*(Si prefieres no instalar con `pip`, el instalador ya deja un lanzador; también puedes ejecutarlo directamente con `PYTHONPATH=sentinel python3 -m ai_reset_sentinel`.)*
 
 ### Paso 2 — Comprobar ejecución manual antes de automatizar
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 ai-reset-sentinel check --notify stdout
+PYTHONDONTWRITEBYTECODE=1 ai-reset-sentinel check --dry-run --notify stdout
 ```
 
 Verifica que la salida muestra las fuentes consultadas, la conversión horaria local y las alertas detectadas sin errores.
 
 ### Paso 3 — Activar el temporizador `systemd --user` (**0 MB RAM en reposo**)
+
+El instalador ya lo activa salvo que uses `--no-autostart`. Para hacerlo a mano:
 
 ```bash
 mkdir -p ~/.config/systemd/user
