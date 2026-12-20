@@ -222,17 +222,26 @@ def _dedupe_alerts(alerts):
     seen = {}
     rank = {"critica": 0, "alta": 1, "media": 2, "baja": 3}
     for alert in alerts:
-        # Group legacy/new duplicate entries pointing to the same source URL or tweet.
-        dedupe_key = str(alert.get("source_url") or alert.get("url") or alert.get("key") or "")
+        prov = str(alert.get("provider") or "").strip().lower()
+        pub = str(alert.get("published_at") or "").strip()
+        if prov and len(pub) >= 16:
+            # Same provider + same publication minute => same event (merges hero + timeline/legacy entries).
+            dedupe_key = f"slot:{prov}:{pub[:16]}"
+        else:
+            dedupe_key = str(alert.get("source_url") or alert.get("url") or alert.get("key") or "")
         if not dedupe_key:
-            dedupe_key = str(alert.get("title") or "") + "|" + str(alert.get("published_at") or "")
+            dedupe_key = str(alert.get("title") or "") + "|" + pub
         prev = seen.get(dedupe_key)
         if prev is None:
             seen[dedupe_key] = alert
         else:
-            prev_r = rank.get(str(prev.get("severity") or "baja").lower(), 3)
-            cur_r = rank.get(str(alert.get("severity") or "baja").lower(), 3)
-            if cur_r < prev_r:
+            # Prefer card that has a quote/summary and direct X link, then higher severity.
+            def _score(a):
+                has_summary = 1 if _strip_tco(a.get("summary") or "") else 0
+                has_x = 1 if "x.com/" in str(a.get("source_url") or "") else 0
+                sev = rank.get(str(a.get("severity") or "baja").lower(), 3)
+                return (-has_summary, -has_x, sev)
+            if _score(alert) < _score(prev):
                 seen[dedupe_key] = alert
     return list(seen.values())
 

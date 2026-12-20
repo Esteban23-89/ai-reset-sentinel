@@ -57,3 +57,10 @@ Objetivo: evaluar una implementación alternativa compilada a binario único **s
 ---
 
 > ¿Tienes una propuesta para el roadmap? Ábrela como issue de discusión indicando el caso de uso y verificando que respeta el modelo de solo lectura definido en [`SECURITY.md`](SECURITY.md).
+
+## Próximas ideas (backlog sugerido)
+
+- **Intervalo de chequeo configurable:** elegir desde la app/bandeja cada cuántos minutos revisar (p. ej. 5, 15, 30 o 60 min) con prueba rápida de conectividad y estado de fuentes.
+- **Mayor blindaje de fuentes:** verificación cruzada automática entre fuentes oficiales/secundarias y reglas más finas anti-ruido.
+- **Ruta de apertura configurable:** permitir elegir qué vista/aplicación abre el panel principal al hacer clic.
+- **Interfaz nativa de escritorio (más allá de HTML):** ventana propia ligera para Linux y Windows (`.exe`) sin depender del navegador, manteniendo el motor pasivo de solo lectura y bajo consumo.
