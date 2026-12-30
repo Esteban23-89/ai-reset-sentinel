@@ -10,9 +10,17 @@ import tempfile
 import time
 import wave
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from .net import fetch
 from .parsers import clean, instant
+
+PROVIDER_NAMES = {"codex": "Codex", "antigravity": "Antigravity", "claude": "Claude"}
+DESKTOP_ENV = ("HOME", "PATH", "LANG", "DISPLAY", "WAYLAND_DISPLAY",
+               "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "XAUTHORITY")
+# KDE shows about eight body lines of roughly this width without scrolling.
+VISIBLE_LINES = 8
+LINE_WIDTH = 48
 
 
 def minutes_left(alert, now):
@@ -127,9 +135,125 @@ def _format_accounts_summary(accounts):
     return "Estado actual · " + " | ".join(bits) if bits else ""
 
 
+def provider_name(provider):
+    return PROVIDER_NAMES.get(str(provider), clean(provider, 24) or "IA")
+
+
+def _account_display(change):
+    label = clean(change.get("account_label") or change.get("account_id"), 120)
+    number = re.search(r"\bCuenta (\d{1,4})\b", label)
+    if number:
+        return f"Cuenta {number[1]}"
+    return _short_account(label)[:24].rstrip() or "Cuenta"
+
+
+def _window_short(change):
+    if change.get("kind") == "monthly":
+        return "mensual"
+    name = _window_es(change.get("window_label"), change.get("kind"))
+    return {"Cuota semanal": "semanal", "Cuota 5 h": "5 h"}.get(name, name[:24])
+
+
+def round_accounts(events):
+    """Group the window changes of a round by account, merging repeated windows."""
+    accounts = {}
+    for event in events:
+        for change in event.get("changes") or []:
+            if not isinstance(change, dict):
+                continue
+            used = change.get("prev_used"), change.get("curr_used")
+            if not all(type(v) in (int, float) and 0 <= v <= 100 for v in used):
+                continue
+            provider = str(change.get("provider") or event.get("provider") or "")
+            account = str(change.get("account_id") or change.get("account_label") or "")
+            entry = accounts.setdefault((provider, account), {
+                "provider": provider, "name": _account_display(change), "windows": {}})
+            window = str(change.get("window_id") or change.get("window_label") or change.get("kind") or "")
+            previous = entry["windows"].get(window)
+            entry["windows"][window] = {
+                "name": _window_short(change), "kind": change.get("kind"),
+                "prev": previous["prev"] if previous else used[0], "curr": used[1]}
+
+    def order(entry):
+        return entry["provider"], [int(p) if p.isdigit() else p
+                                   for p in re.split(r"([0-9]{1,9})", entry["name"])]
+
+    return sorted(accounts.values(), key=order)
+
+
+def estimated_time(events):
+    """Earliest reading of the new cycle; older events only carry observed_at."""
+    found = []
+    for event in events:
+        for field in ("first_seen_at", "detected_at", "observed_at"):
+            try:
+                found.append(instant(event[field]))
+                break
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+    return min(found, default=None)
+
+
+def _rows(line):
+    return max(1, math.ceil(len(line) / LINE_WIDTH))
+
+
+def round_message(events, now, tz="America/Santiago"):
+    """One short desktop message for all the accounts reset in the same round."""
+    events = [e for e in events if isinstance(e, dict)]
+    if not events:
+        raise ValueError("ronda sin eventos")
+    accounts = round_accounts(events)
+    providers = {a["provider"] for a in accounts} or {str(events[0].get("provider") or "")}
+    mixed = len(providers) > 1
+    head = "Varias IA" if mixed else provider_name(next(iter(providers)))
+    if not accounts:
+        title = f"{head} · Cuota reiniciada"
+    elif len(accounts) == 1:
+        title = f"{head} · {accounts[0]['name']} reiniciada"
+    else:
+        title = f"{head} · {len(accounts)} cuentas reiniciadas"
+
+    zone = ZoneInfo(tz)
+    today = instant(now).astimezone(zone)
+    when = (estimated_time(events) or today).astimezone(zone)
+    first = f"Hacia {'la' if when.hour == 1 else 'las'} {when:%H:%M}"
+    if when.date() != today.date():
+        first += f" del {when:%d/%m}"
+
+    lines = []
+    for account in accounts:
+        windows = sorted(account["windows"].values(),
+                         key=lambda w: {"weekly": 0, "session": 1}.get(str(w["kind"]), 2))
+        parts = [f"{w['name']} {_fmt_pct(w['prev'])} → {_fmt_pct(w['curr'])}" for w in windows]
+        if len(parts) == 1:
+            parts[0] = "solo " + parts[0]
+        elif len(accounts) > 1 and len(parts) > 2:
+            parts[2:] = [f"y {len(parts) - 2} más"]
+        name = account["name"]
+        if mixed:
+            name = f"{provider_name(account['provider'])} {name}"
+        lines.append(" · ".join([name, *parts]))
+
+    # A single account may use all the room; several must leave space for the overflow line.
+    if len(accounts) > 1 and sum(map(_rows, lines)) > VISIBLE_LINES - 1:
+        room = VISIBLE_LINES - 2
+        shown = 0
+        for line in lines:
+            if _rows(line) > room:
+                break
+            room -= _rows(line)
+            shown += 1
+        rest = [a["name"] for a in accounts[shown:]]
+        more = f"Y {len(rest)} {'cuenta' if len(rest) == 1 else 'cuentas'} más: {', '.join(rest)}"
+        if len(more) > LINE_WIDTH:
+            more = more[:LINE_WIDTH - 1].rstrip(" ,") + "…"
+        lines[shown:] = [more]
+    return title, "\n".join([first, *lines])
+
+
 def message(alert, now, used, reason, *, accounts=None):
-    provider = {"codex": "Codex", "antigravity": "Antigravity", "claude": "Claude"}.get(
-        alert["provider"], clean(alert["provider"], 32))
+    provider = PROVIDER_NAMES.get(alert["provider"], clean(alert["provider"], 32))
     category = alert["categoria"]
     left = minutes_left(alert, now)
     parts = []
@@ -271,11 +395,75 @@ def play_sound(kind="reset"):
         return False
 
 
+def _plain_text(title, body):
+    lines = (clean(line, 1800) for line in body[:1800].split("\n"))
+    return clean(title, 240), "\n".join(filter(None, lines))
+
+
+def _desktop_command(binary, critical):
+    cmd = [binary, "--urgency=" + ("critical" if critical else "normal"), "--app-name=AI Reset Sentinel"]
+    if critical:
+        cmd.append("--expire-time=0")
+    return cmd
+
+
+def _desktop_operands(title, body):
+    return ["--", html.escape(title.replace("\\", "＼")), html.escape(body.replace("\\", "＼"))]
+
+
+def _desktop_env():
+    return {k: os.environ[k] for k in DESKTOP_ENV if k in os.environ}
+
+
+def notify_desktop(title, body, *, critical=True, replace_id=None, sound=False):
+    """Return the popup id, 0 if shown without a usable id, or None if it failed."""
+    binary = shutil.which("notify-send")
+    if not binary:
+        return None
+    title, body = _plain_text(title, body)
+    base = _desktop_command(binary, critical)
+    operands = _desktop_operands(title, body)
+    extra = ["--print-id"]
+    if type(replace_id) is int and 0 < replace_id < 2**32:
+        extra.append(f"--replace-id={replace_id}")
+    deadline = time.monotonic() + 4
+
+    def send(options):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        try:
+            return subprocess.run(
+                [*base, *options, *operands], shell=False, timeout=remaining, env=_desktop_env(),
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    result = send(extra)
+    if result is None:
+        return None
+    popup = 0
+    if result.returncode == 0:
+        text = (result.stdout or b"").strip()
+        if text.isdigit() and len(text) <= 10 and int(text) < 2**32:
+            popup = int(text)
+    else:
+        # Retry only when an old notify-send rejected the options, so nothing was shown.
+        error = result.stderr or b""
+        if b"print-id" not in error and b"replace-id" not in error:
+            return None
+        result = send([])
+        if result is None or result.returncode != 0:
+            return None
+    if sound:
+        play_sound("reset")
+    return popup
+
+
 def notify(mode, title, body, critical=False, *, webhook=True, dashboard=False, sound=False):
     if mode == "none":
         return True
-    title = clean(title, 240)
-    body = "\n".join(filter(None, (clean(line, 1800) for line in body[:1800].split("\n"))))
+    title, body = _plain_text(title, body)
     success = False
     if mode == "stdout":
         print(title, body, sep="\n")
@@ -283,20 +471,12 @@ def notify(mode, title, body, critical=False, *, webhook=True, dashboard=False, 
     if mode == "desktop" and (binary := shutil.which("notify-send")):
         if dashboard:
             body += "\nBandeja → Abrir dashboard"
-        cmd = [
-            binary,
-            "--urgency=" + ("critical" if critical else "normal"),
-            "--app-name=AI Reset Sentinel",
-        ]
-        if critical:
-            cmd.append("--expire-time=0")
-        cmd.extend(["--", html.escape(title.replace("\\", "＼")), html.escape(body.replace("\\", "＼"))])
+        cmd = _desktop_command(binary, critical) + _desktop_operands(title, body)
         try:
             result = subprocess.run(
                 cmd,
                 shell=False, timeout=4, stdin=subprocess.DEVNULL,
-                env={k: os.environ[k] for k in ("HOME", "PATH", "LANG", "DISPLAY", "WAYLAND_DISPLAY",
-                     "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "XAUTHORITY") if k in os.environ},
+                env=_desktop_env(),
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             success = result.returncode == 0
         except (OSError, subprocess.TimeoutExpired):

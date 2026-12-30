@@ -34,7 +34,18 @@ Objetivo: recibir alertas aunque no estés frente a tu escritorio Linux principa
 
 ---
 
-## `v0.3` — Espejo público JSON en GitHub Pages e integración móvil oficial
+## `v0.3` — Aviso en segundos
+
+Objetivo: avisar del reinicio de tu propia cuota poco después de que ocurra, sin gastar cuota.
+
+- [x] Vigilante residente (`ai-reset-sentinel watch`) sobre registros y cachés locales.
+- [x] Un aviso por cuenta y ciclo, agrupado por proveedor.
+- [x] Instalación y actualización del vigilante, con archivo de opciones propio.
+- [ ] Medir latencia, RAM y CPU en uso real.
+
+---
+
+## `v0.4` — Espejo público JSON en GitHub Pages e integración móvil oficial
 
 Objetivo: reducir peticiones redundantes contra las fuentes de origen y ofrecer alertas móviles sobre canales oficiales sin infraestructura costosa.
 
@@ -46,7 +57,7 @@ Objetivo: reducir peticiones redundantes contra las fuentes de origen y ofrecer 
 
 ---
 
-## `v0.4` — Binario opcional en Rust *(evaluación impulsada por la comunidad)*
+## `v0.5` — Binario opcional en Rust *(evaluación impulsada por la comunidad)*
 
 Objetivo: evaluar una implementación alternativa compilada a binario único **solo si la comunidad lo demanda** para entornos sin Python 3.11+ o dispositivos embebidos.
 

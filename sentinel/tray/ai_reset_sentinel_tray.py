@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Passive KDE/GTK system tray indicator for AI Reset Sentinel.
 
-Reads local JSON state produced by the systemd oneshot timer every 15 seconds.
+Reads local JSON state every 15 seconds, and within 2 seconds of new alerts.
 Makes zero network requests, holds zero credentials, and never blinks.
 """
 
@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -32,6 +33,9 @@ AUTOSTART_FILE = Path.home() / ".config" / "autostart" / "ai-reset-sentinel-tray
 ICON_ALERT = "ai-reset-sentinel"
 ICON_CALM = "ai-reset-sentinel-calm"
 POLL_SECONDS = 15
+WATCH_SECONDS = 2
+PROBE_SECONDS = 10
+WATCH_UNIT = "ai-reset-sentinel-watch.service"
 _URL_RE = re.compile(r"https?://\S+")
 _CATEGORY_LABELS = {
     "reinicio_global_inminente": "Posible reinicio próximo",
@@ -140,6 +144,46 @@ def compute_status() -> tuple[str, str]:
     return ICON_CALM, f"Sin reinicios próximos · {len(sources_ok) or len(alerts)} OK{suffix}"
 
 
+def _alerts_signature() -> tuple:
+    try:
+        meta = os.lstat(LATEST_JSON)
+    except OSError:
+        return ()
+    return meta.st_mtime_ns, meta.st_ino, meta.st_size
+
+
+class WatcherProbe:
+    """Ask systemd whether the live watcher runs, without ever waiting on the GTK loop."""
+
+    def __init__(self) -> None:
+        self.label = "Vigilante en vivo: sin dato"
+        self._process = None
+        self._started = float("-inf")
+
+    def poll(self) -> str:
+        now = time.monotonic()
+        if self._process is not None:
+            code = self._process.poll()
+            if code is not None:
+                self.label = "Vigilante en vivo: " + ("activo" if code == 0 else "detenido")
+                self._process = None
+            elif now - self._started >= PROBE_SECONDS:
+                self._process.kill()  # reaped by a later poll
+                self.label = "Vigilante en vivo: sin dato"
+                return self.label
+        if self._process is None and now - self._started >= PROBE_SECONDS:
+            systemctl = shutil.which("systemctl")
+            if systemctl:
+                try:
+                    self._process = subprocess.Popen(
+                        [systemctl, "--user", "is-active", WATCH_UNIT],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    self._started = now
+                except OSError:
+                    self.label = "Vigilante en vivo: sin dato"
+        return self.label
+
+
 def _autostart_command() -> str:
     """Return an absolute command path so autostart never depends on $PATH."""
     wrapper = Path.home() / ".local" / "bin" / "ai-reset-sentinel-tray"
@@ -188,6 +232,8 @@ class SentinelTray:
         icon, label = compute_status()
         self._checking = False
         self._prev_mtime = self._state_mtime()
+        self._alerts_seen = _alerts_signature()
+        self._watcher = WatcherProbe()
 
         self.indicator = AyatanaAppIndicator3.Indicator.new(
             "ai-reset-sentinel-tray",
@@ -203,6 +249,9 @@ class SentinelTray:
         self.status_item = Gtk.MenuItem(label=label)
         self.status_item.set_sensitive(False)
         self.menu.append(self.status_item)
+        self.watch_item = Gtk.MenuItem(label=self._watcher.poll())
+        self.watch_item.set_sensitive(False)
+        self.menu.append(self.watch_item)
         self.menu.append(Gtk.SeparatorMenuItem())
 
         self._pending_keys: list[str] = []
@@ -237,6 +286,15 @@ class SentinelTray:
         self.indicator.set_menu(self.menu)
 
         GLib.timeout_add_seconds(POLL_SECONDS, self.refresh)
+        GLib.timeout_add_seconds(WATCH_SECONDS, self.watch_tick)
+
+    def watch_tick(self) -> bool:
+        signature = _alerts_signature()
+        if signature != self._alerts_seen:
+            self._alerts_seen = signature
+            self.refresh()
+        self.watch_item.set_label(self._watcher.poll())
+        return True
 
     @staticmethod
     def _state_mtime() -> float:

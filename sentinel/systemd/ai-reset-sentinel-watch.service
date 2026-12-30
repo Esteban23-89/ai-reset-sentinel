@@ -1,0 +1,46 @@
+[Unit]
+Description=AI Reset Sentinel: resident quota watcher
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Optional user arguments. Installs and updates never overwrite this file.
+EnvironmentFile=-%E/ai-reset-sentinel/options.env
+ExecStart=%h/.local/bin/ai-reset-sentinel watch --notify desktop $AI_RESET_SENTINEL_WATCH_OPTS
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=10
+StateDirectory=ai-reset-sentinel
+StateDirectoryMode=0700
+
+MemoryMax=96M
+CPUQuota=20%
+TasksMax=32
+# Sound players size shared memory with ftruncate, which this limit also covers.
+LimitFSIZE=64M
+LimitCORE=0
+Nice=10
+UMask=0077
+
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# AF_UNIX: D-Bus and sound server. AF_INET(6): loopback usage endpoint.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# The mount options below need unprivileged user namespaces in a user manager.
+# Everything is read-only (including agent logs and caches) except StateDirectory.
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=default.target

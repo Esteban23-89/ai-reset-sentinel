@@ -6,8 +6,8 @@
 
 | Versión | Estado de soporte | Notas |
 | --- | --- | --- |
-| `0.1.x` | Soportada | Rama inicial (`sentinel/` en Python 3.11+ stdlib + `systemd --user`). |
-| `< 0.1.0` | No soportada | Prototipos previos sin compatibilidad garantizada. |
+| `0.3.x` | Soportada | Versión actual: temporizador y vigilante de cuota, solo Linux. |
+| `< 0.3.0` | No soportada | Actualiza con `./install.sh`. |
 
 ## Modelo de seguridad de solo lectura
 
@@ -19,7 +19,9 @@ El núcleo del centinela aplica defensa en profundidad sin dependencias de terce
    - Resolución DNS verificada antes de conectar: las consultas remotas solo permiten direcciones IP públicas globales (se bloquean rangos privados, link-local, loopback, multicast y reservados) y fijan la dirección validada al socket conservando la verificación TLS del host original.
    - Límite estricto de redirecciones (`≤ 2`), tamaño de descarga (`1,5 MiB` comprimidos / `3 MiB` descomprimidos frente a *gzip bombs*) y tiempo total acotado por consulta (incluido DNS y lectura progresiva).
 4. **Aislamiento de proceso y sistema de archivos (`systemd --user`):**
-   - Ejecución efímera `Type=oneshot` (0 MB RAM en reposo), `NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectSystem=strict`, `UMask=0077`, `StateDirectoryMode=0700`, `MemoryMax=128M`, `CPUQuota=25%`, `LimitFSIZE=2M`, `LimitCORE=0` y `TasksMax=16`.
+   - Temporizador: ejecución efímera `Type=oneshot` (0 MB RAM entre revisiones), `NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectSystem=strict`, `UMask=0077`, `StateDirectoryMode=0700`, `MemoryMax=128M`, `CPUQuota=25%`, `LimitFSIZE=2M`, `LimitCORE=0` y `TasksMax=16`.
+   - Vigilante: proceso residente con `Restart=on-failure` limitado, `ProtectSystem=strict`, `ProtectHome=read-only` (solo escribe en su carpeta de estado), `NoNewPrivileges=yes`, filtro de llamadas al sistema, `MemoryMax=96M`, `CPUQuota=20%` y red solo a loopback (lo impone el código, no la unidad).
+   - De los registros de sesión de Codex extrae solo los datos de cuota y su hora. No guarda ni muestra el resto del contenido.
    - Toda salida externa descargada se trata como texto no confiable y se escapa adecuadamente al renderizar alertas o HTML local.
 5. **Extensión de navegador (`extension/`) con privilegios mínimos:** Manifest V3 con `content_security_policy` restrictiva (`script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none';`), únicamente permisos `alarms`, `notifications` y `storage`, y permisos de host opcionales bajo demanda.
 
@@ -41,7 +43,7 @@ Si descubres un fallo de seguridad (por ejemplo, omisión de validación SSRF, X
 
 1. **No abras un issue público** con detalles explotables antes de que exista una corrección.
 2. **Reporta en privado** mediante **GitHub Security Advisories** en:
-   `https://github.com/<tu-usuario>/ai-reset-sentinel/security/advisories/new`
+   `https://github.com/Esteban23-89/ai-reset-sentinel/security/advisories/new`
 3. Incluye en tu reporte:
    - Descripción clara del problema y componente afectado (`sentinel/`, `extension/`, `bots/`, unidades `systemd`).
    - Pasos mínimos reproducibles (preferiblemente con un fixture offline sintético, sin datos personales ni capturas con información sensible).

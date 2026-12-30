@@ -5,13 +5,13 @@ import sys
 import time
 from collections import defaultdict
 from itertools import zip_longest
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import net, notifier, quota_bridge, state, telemetry
+from . import live, net, notifier, quota_bridge, state, telemetry
 from .classifier import classify
 from .parsers import (ROUND_URL, event_key, instant, iso, parse_airesetalert_html, parse_hn_json,
                       parse_rss_or_atom, timely)
@@ -21,7 +21,7 @@ from .sources import SOURCES
 def arguments(argv):
     parser = argparse.ArgumentParser(prog="ai-reset-sentinel")
     parser.add_argument("command", choices=["check", "status", "render-html", "test-notify", "sources",
-                                            "test-sound", "utilization", "mark-reviewed"])
+                                            "test-sound", "utilization", "mark-reviewed", "watch"])
     base = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
     parser.add_argument("--state-dir", type=Path, default=Path(base) / "ai-reset-sentinel")
     parser.add_argument("--key", action="append", default=[], help="Alerta a marcar como revisada")
@@ -33,6 +33,11 @@ def arguments(argv):
     parser.add_argument("--no-sound", action="store_true", help="Silenciar los avisos críticos de escritorio")
     parser.add_argument("--fixtures-dir", type=Path, help="Offline: <source-id>.<format>, now.txt, usage.json")
     parser.add_argument("--remind-before-min", type=int, default=120)
+    parser.add_argument("--interval", type=float, default=2.0, help="watch: segundos entre vueltas")
+    parser.add_argument("--codex-home", action="append", default=[], metavar="NUMERO=RUTA",
+                        help="watch: perfil de Codex (repetible)")
+    parser.add_argument("--t3-cache-dir", type=Path, default=None, help="watch: cachés de T3")
+    parser.add_argument("--once", action="store_true", help="watch: una sola vuelta")
     for flag in ("no-community", "no-detail-fetch", "no-claude-cache", "dry-run", "json", "export-cc-json"):
         parser.add_argument("--" + flag, action="store_true")
     args = parser.parse_args(argv)
@@ -43,6 +48,15 @@ def arguments(argv):
             parser.error("--usage-url requiere loopback")
     if args.remind_before_min < 0:
         parser.error("minutos negativos")
+    if not 0.2 <= args.interval <= 3600:
+        parser.error("--interval fuera de rango (0,2 a 3600)")
+    homes = {}
+    for value in args.codex_home:
+        number, _, path = value.partition("=")
+        if not (number.isascii() and number.isdigit() and 1 <= int(number) <= 99 and path):
+            parser.error("--codex-home requiere NUMERO=RUTA")
+        homes[int(number)] = Path(path).expanduser()
+    args.codex_homes = homes or {1: Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")}
     return args
 
 
@@ -145,6 +159,55 @@ def export(alert):
                    "verificacion", "etiqueta")})
 
 
+def _recent_quota_alerts(history, now):
+    """Quota events of the last 24 h as high priority alerts, newest first."""
+    alerts, seen = [], set()
+    for event in reversed((history or {}).get("events") or []):
+        try:
+            age = (now - instant(event["observed_at"])).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 0 <= age < 86400 and event.get("id") not in seen:
+            seen.add(event["id"])
+            alerts.append(_quota_alert_from_event(event))
+    return alerts
+
+
+def publish_quota(state_dir, now):
+    """Refresh the alerts file and the dashboard the tray reads. False when busy."""
+    try:
+        with state.locked(state_dir) as root:
+            history = state.read(root, "quota_history.json")
+            payload = state.read(root, "latest_alerts.json")
+            payload.setdefault("schema_version", "1.0")
+            payload["generated_at"] = iso(now)
+            payload["alerts"] = (
+                [export(a) for a in _recent_quota_alerts(history, instant(now))]
+                + [a for a in payload.get("alerts") or [] if a.get("source") != "quota-monitor"])
+            state.write(root, "latest_alerts.json", payload)
+            state.write(root, "dashboard.html",
+                        state.dashboard(payload, state.reviewed(root), history))
+    except BlockingIOError:
+        return False
+    return True
+
+
+def run_watch(args):
+    if args.dry_run:
+        return 0
+    root = state.directory(args.state_dir)
+    try:
+        watcher = live.Watcher(
+            root, homes=args.codex_homes, t3_cache_dir=args.t3_cache_dir,
+            usage_url=args.usage_url, mode=args.notify, tz=args.tz,
+            sound=args.notify == "desktop" and not args.no_sound,
+            claude=not args.no_claude_cache,
+            publish=lambda now: publish_quota(args.state_dir, now))
+        return watcher.run(args.interval, args.once)
+    finally:
+        os.close(root)
+
+
 def run_check(args, sources, root):
     previous = state.read(root) if root is not None else {}
     previous_quota = state.read(root, "quota_history.json") if root is not None else {}
@@ -169,15 +232,8 @@ def run_check(args, sources, root):
             usage_bytes=usage_bytes, claude_cache_dir=claude_dir)
     else:
         claude_dir = False if args.no_claude_cache else args.claude_cache_dir
-        usage_snapshot = quota_bridge.collect_usage_snapshot(
-            args.usage_url, claude_cache_dir=claude_dir)
+        usage_snapshot = None
         now = datetime.now(UTC)
-
-    usage = quota_bridge.summarize_usage(usage_snapshot)
-    accounts_by_provider = defaultdict(list)
-    if usage_snapshot and usage_snapshot.get("accounts"):
-        for acc in usage_snapshot["accounts"]:
-            accounts_by_provider[acc["provider"]].append(acc)
 
     def group(item):
         return item["source"], item.get("round_id")
@@ -200,6 +256,22 @@ def run_check(args, sources, root):
     offset = previous.get("detail_offset", 0) % max(1, len(html))
     order = html[offset:] + html[:offset] + [s for s in sources if s.format != "html"]
     ok, failed, items = collect(args, order, seen, now, closed)
+    if not folder:
+        # Read the quota after the public sources, so it is as fresh as possible.
+        usage_snapshot = quota_bridge.collect_usage_snapshot(
+            args.usage_url, claude_cache_dir=claude_dir)
+        if args.usage_url and usage_snapshot:
+            with suppress(Exception):
+                ages = quota_bridge.parse_health(net.fetch(
+                    live.usage_variants(args.usage_url)[0], local=True, timeout=1))
+                usage_snapshot = {"accounts": [
+                    a if a.get("checked_at") else quota_bridge.date_accounts([a], ages, datetime.now(UTC))[0]
+                    for a in usage_snapshot["accounts"]]}
+    usage = quota_bridge.summarize_usage(usage_snapshot)
+    accounts_by_provider = defaultdict(list)
+    if usage_snapshot and usage_snapshot.get("accounts"):
+        for acc in usage_snapshot["accounts"]:
+            accounts_by_provider[acc["provider"]].append(acc)
     closed.update(group(i) for i in items.values() if i.get("phase") == "complete")
 
     # Retain the detail quote and upcoming reminders through transient outages.
@@ -222,46 +294,32 @@ def run_check(args, sources, root):
     history = [i for batch in zip_longest(*buckets.values()) for i in batch if i][:80]
     alerts = [classify(i, now, args.tz) for i in history]
 
-    # Detect real quota resets by comparing current snapshot against previous quota history.
-    detected_resets = quota_bridge.detect_quota_resets(
-        previous_quota.get("latest") or {}, usage_snapshot, now)
-    new_quota_events = []
-    announced_providers = {
-        a["provider"] for a in alerts
-        if a["categoria"] in ("reinicio_global_inminente", "reinicio_global_reciente")
-        and a["urgencia"] in ("critica", "alta")
-        and abs((now - instant(a["published_at"])).total_seconds()) < 86400
-    }
-    for provider, changes in detected_resets.items():
-        ev_id = quota_bridge.quota_event_key(provider, changes)
-        new_quota_events.append({
-            "id": ev_id,
-            "observed_at": iso(now),
-            "provider": provider,
-            "corroborated": provider in announced_providers,
-            "changes": changes,
-        })
-
-    updated_quota = quota_bridge.update_quota_history(
-        previous_quota, usage_snapshot, now, events=new_quota_events)
-
-    # Project recent quota-detected events (last 24h) as high-priority alerts.
-    quota_alerts = []
-    seen_qids = set()
-    for ev in reversed(updated_quota.get("events") or []):
+    # Real quota resets: recorded and notified through the same path as ``watch``.
+    # ``now`` was read before the network; watch may have claimed or saved since then.
+    quota_now = now if folder else datetime.now(UTC)
+    quota_errors = 0
+    updated_quota = previous_quota
+    if root is not None:
         try:
-            age_s = (now - instant(ev["observed_at"])).total_seconds()
-        except (KeyError, TypeError, ValueError):
-            continue
-        if 0 <= age_s < 86400 and ev.get("id") not in seen_qids:
-            seen_qids.add(ev["id"])
-            quota_alerts.append(_quota_alert_from_event(ev))
+            live.quota_step(root, usage_snapshot, quota_now,
+                            announced=live.announced_providers(alerts, now))
+            # A silent check (the dashboard shortcut) leaves the notice to watch or the timer.
+            if folder or args.notify != "none":
+                quota_errors, _ = live.deliver(
+                    root, quota_now,
+                    mode="none" if folder and args.notify != "stdout" else args.notify,
+                    sound=args.notify == "desktop" and not args.no_sound and not folder,
+                    webhook=not folder, tz=args.tz, to_stderr=args.json)
+        except BlockingIOError:
+            print("Historial de cuota ocupado; se reintentará.", file=sys.stderr)
+        updated_quota = state.read(root, "quota_history.json")
+    quota_alerts = _recent_quota_alerts(updated_quota, quota_now)
 
     # Prioritize quota-detected alerts first, then public alerts.
     all_alerts = quota_alerts + alerts
 
     active = []
-    errors = attempts = 0
+    errors, attempts = quota_errors, 0
     health = dict(last_run=iso(now), sources_ok=ok, sources_failed=failed, notify_failed=0)
 
     def save_state():
@@ -274,7 +332,9 @@ def run_check(args, sources, root):
     for alert in all_alerts:
         key = alert["key"]
         used = (usage or {}).get(alert["provider"])
-        reason = notifier.due(alert, seen, reminded, now, used, args.remind_before_min)
+        # Quota events are notified by live.deliver, never from this loop.
+        reason = (None if alert["source"] == "quota-monitor"
+                  else notifier.due(alert, seen, reminded, now, used, args.remind_before_min))
         # Archive historical rows on first discovery without flooding the desktop.
         stale = (now - instant(alert["published_at"])).total_seconds() >= 86400
         left = notifier.minutes_left(alert, now)
@@ -309,8 +369,6 @@ def run_check(args, sources, root):
             save_state()
 
     save_state()
-    if root is not None:
-        state.write(root, "quota_history.json", updated_quota)
     payload = dict(schema_version="1.0", generated_at=iso(now), alerts=[export(a) for a in active],
                    **health)
     if root is not None:
@@ -374,6 +432,8 @@ def main(argv=None):
                 args.notify, "AI Reset Sentinel", "Aviso sintético", True, sound=not args.no_sound))
         if args.command == "mark-reviewed":
             return run_mark_reviewed(args)
+        if args.command == "watch":
+            return run_watch(args)
         with nullcontext(None) if args.dry_run else state.locked(args.state_dir) as root:
             if args.command == "check":
                 return run_check(args, sources, root)

@@ -10,11 +10,15 @@ from . import telemetry
 from .net import fetch, validate_url
 from .parsers import clean, instant, iso
 
-CLAUDE_CACHE_RE = re.compile(r"^claudeAgent(?:-([2-9]|[1-9][0-9]))?\.json$", re.ASCII)
-MAX_CLAUDE_ACCOUNTS = 8
+CACHE_RE = re.compile(r"^(codex|claudeAgent|antigravity)(?:-([2-9]|[1-9][0-9]))?\.json$", re.ASCII)
+MAX_CACHE_ACCOUNTS = 8
+CACHE_DRIVERS = {"codex": "codex", "claudeAgent": "claude", "antigravity": "antigravity"}
+PROVIDER_NAMES = {"codex": "Codex", "claude": "Claude", "antigravity": "Antigravity"}
 MAX_CACHE_BYTES = 262144
 MAX_HISTORY_SAMPLES = 160
 MAX_HISTORY_EVENTS = 50
+# Two writers (check and watch) read the clock a few seconds apart.
+WRITER_SKEW = timedelta(seconds=30)
 TRACKED_PROVIDERS = ("antigravity", "claude", "codex")
 PROVIDER_ALIASES = {
     "antigravity": "antigravity",
@@ -166,8 +170,27 @@ def _read_regular_json(dir_fd, name, max_bytes=MAX_CACHE_BYTES):
         os.close(fd)
 
 
-def read_claude_caches(cache_dir=None):
-    """Read-only parser for local T3 Claude rate-limit cache files (no credentials)."""
+def parse_health(data):
+    """{provider: cache age in seconds} from the collector /health JSON."""
+    obj = json.loads(data)
+    providers = obj.get("providers") if isinstance(obj, dict) else None
+    ages = {}
+    for name, info in (providers or {}).items() if isinstance(providers, dict) else ():
+        age = info.get("cacheAgeSeconds") if isinstance(info, dict) else None
+        if name in TRACKED_PROVIDERS and type(age) in (int, float) and 0 <= age < 604800:
+            ages[name] = age
+    return ages
+
+
+def date_accounts(accounts, ages, now):
+    """Give /usage accounts the time of the reading they carry, when it is known."""
+    now = instant(now)
+    return [dict(a, checked_at=iso(now - timedelta(seconds=ages[a["provider"]])))
+            if a["provider"] in ages else a for a in accounts]
+
+
+def read_caches(cache_dir=None, drivers=tuple(CACHE_DRIVERS)):
+    """Read-only parser for local T3 rate limit cache files (no credentials)."""
     path = Path(cache_dir) if cache_dir is not None else (Path.home() / ".t3" / "caches")
     try:
         dir_fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -175,52 +198,56 @@ def read_claude_caches(cache_dir=None):
         return []
     accounts = []
     try:
-        names = [n for n in os.listdir(dir_fd) if CLAUDE_CACHE_RE.fullmatch(n)]
-        names.sort(key=lambda n: (0 if n == "claudeAgent.json" else 1, len(n), n))
-        for name in names[:MAX_CLAUDE_ACCOUNTS]:
-            try:
-                data = _read_regular_json(dir_fd, name)
-            except (OSError, ValueError):
+        matches = [m for n in os.listdir(dir_fd) if (m := CACHE_RE.fullmatch(n)) and m[1] in drivers]
+        matches.sort(key=lambda m: (m[1], int(m[2] or 1)))
+        counts = {}
+        for match in matches:
+            driver, suffix = match[1], match[2] or "1"
+            counts[driver] = counts.get(driver, 0) + 1
+            if counts[driver] > MAX_CACHE_ACCOUNTS:
                 continue
-            if not data or data.get("driver") != "claudeAgent" or data.get("enabled") is False:
+            try:
+                data = _read_regular_json(dir_fd, match[0])
+            except (OSError, ValueError, RecursionError):
+                continue
+            if not data or data.get("driver") != driver or data.get("enabled") is False:
                 continue
             limits = data.get("usageLimits")
-            if not isinstance(limits, dict):
-                continue
-            windows_raw = limits.get("windows")
-            if not isinstance(windows_raw, list):
+            if not isinstance(limits, dict) or not isinstance(limits.get("windows"), list):
                 continue
             windows = []
-            for idx, win in enumerate(windows_raw):
+            for idx, win in enumerate(limits["windows"]):
                 if not isinstance(win, dict):
                     continue
                 used = win.get("usedPercent")
                 if type(used) not in (int, float) or not (0 <= used <= 100):
                     continue
                 wid = clean(win.get("id") or f"win-{idx}", 80)
-                wlabel = clean(win.get("label") or wid, 120)
                 windows.append({
                     "id": wid,
                     "kind": _normalize_kind(win),
-                    "label": wlabel,
+                    "label": clean(win.get("label") or wid, 120),
                     "used_percent": round(float(used), 2),
                     "resets_at": _clean_resets_at(win.get("resetsAt")),
                 })
             if not windows:
                 continue
-            match = CLAUDE_CACHE_RE.fullmatch(name)
-            suffix = match.group(1) if match and match.group(1) else "1"
+            provider = CACHE_DRIVERS[driver]
             accounts.append({
-                "provider": "claude",
-                "account_id": f"claude-{suffix}",
-                "account_label": f"Claude · Cuenta {suffix}",
-                "source": "claude-cache",
+                "provider": provider,
+                "account_id": f"{provider}-{suffix}",
+                "account_label": f"{PROVIDER_NAMES[provider]} · Cuenta {suffix}",
+                "source": "claude-cache" if provider == "claude" else "t3-cache",
                 "checked_at": _clean_resets_at(limits.get("checkedAt")),
                 "windows": windows,
             })
     finally:
         os.close(dir_fd)
     return accounts
+
+
+def read_claude_caches(cache_dir=None):
+    return read_caches(cache_dir, ("claudeAgent",))
 
 
 def collect_usage_snapshot(usage_url=None, *, claude_cache_dir=None, usage_bytes=None):
@@ -285,7 +312,8 @@ def detect_quota_resets(previous_latest, snapshot, now):
                 curr_reset = instant(win["resets_at"]) if win.get("resets_at") else None
             except (KeyError, TypeError, ValueError, OverflowError):
                 continue
-            if not timedelta(0) <= now_dt - prev_obs <= timedelta(days=7):
+            # Another writer may have saved this window moments after this one read its clock.
+            if not -WRITER_SKEW <= now_dt - prev_obs <= timedelta(days=7):
                 continue
             # A scheduled rollover must not qualify, even alongside a weekly reset.
             if prev_reset and prev_reset <= now_dt + timedelta(minutes=5):
@@ -386,7 +414,11 @@ def update_quota_history(previous_history, snapshot, now, events=()):
                 }
                 current_entries[skey] = {"u": win["used_percent"], "r": win.get("resets_at")}
 
+    events = tuple(events)
     if current_entries:
+        # A sample covers every slot, so partial readings do not fill the history.
+        current_entries = {k: {"u": v.get("used_percent"), "r": v.get("resets_at")}
+                           for k, v in latest.items() if isinstance(v, dict)}
         should_append = True
         if samples:
             last = samples[-1]
@@ -395,13 +427,12 @@ def update_quota_history(previous_history, snapshot, now, events=()):
                 elapsed = (now_dt - instant(last["observed_at"])).total_seconds()
             except (KeyError, TypeError, ValueError):
                 elapsed = 99999
-            if same_vals and elapsed < 3600:
+            if elapsed < 3600 and (same_vals or (elapsed < 300 and not events)):
                 should_append = False
         if should_append:
             samples.append({"observed_at": now_iso, "entries": current_entries})
             samples = samples[-MAX_HISTORY_SAMPLES:]
 
-    events = tuple(events)
     for ev in events:
         old_events.append(ev)
     old_events = old_events[-MAX_HISTORY_EVENTS:]

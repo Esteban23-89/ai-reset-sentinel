@@ -151,7 +151,7 @@ class Audio(unittest.TestCase):
         self.players = set()
         self.enterContext(patch.object(notifier.shutil, "which",
                                        side_effect=lambda name: "/bin/" + name if name in self.players else None))
-        self.run = self.enterContext(patch.object(notifier.subprocess, "run", return_value=Mock(returncode=0)))
+        self.run = self.enterContext(patch.object(notifier.subprocess, "run", return_value=Mock(returncode=0, stdout=b"7\n", stderr=b"")))
         self.exists = self.enterContext(patch.object(Path, "is_file", return_value=False))
 
     def test_standard_sound_and_clean_environment(self):
@@ -244,14 +244,16 @@ class Audio(unittest.TestCase):
                 patch.object(cli.state, "read", side_effect=lambda root, name="state.json": files.get(name, {})), \
                 patch.object(cli.state, "write", side_effect=lambda root, name, val: files.update({name: val})), \
                 patch.object(cli.state, "reviewed", return_value=set()), \
+                patch.object(cli.live, "quota_lock", return_value=contextlib.nullcontext()), \
                 patch.dict(os.environ, {"AI_RESET_SENTINEL_WEBHOOK_URL": ""}), \
                 patch.object(notifier, "play_sound", return_value=True) as play:
-            clock.now.side_effect = [NOW, NOW + timedelta(minutes=15)]
+            # run_check reads the clock at the start and again for the quota step.
+            clock.now.side_effect = [NOW, NOW, NOW + timedelta(minutes=15), NOW + timedelta(minutes=15)]
             for _ in range(2):
                 self.assertEqual(cli.run_check(args, [], object()), 0)
             play.assert_called_once_with("reset")
         self.run.assert_called_once()
-        self.assertIn("Se vaciaron juntas", self.run.call_args.args[0][-1])
+        self.assertIn("→ 0 %", self.run.call_args.args[0][-1])
         event, = files["quota_history.json"]["events"]
         self.assertFalse(event["corroborated"])
         alert, = files["latest_alerts.json"]["alerts"]

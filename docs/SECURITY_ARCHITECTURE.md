@@ -5,6 +5,8 @@
 
 **Estado de este documento (19/12/2026):** es el **diseño** de seguridad. Cuando se redactó, `sentinel/`, `tests/`, `extension/` y `bots/` estaban vacíos, así que **no se ha verificado ningún control en código**. La sección 7 define los diez controles de pasa/falla que la auditoría final debe ejecutar. Hasta entonces, cualquier afirmación del tipo «el código hace X» se considera **sin verificar**.
 
+**Adenda v0.3.0 (vigilante residente).** El principio «sin proceso residente» y la frase «en reposo no hay ningún proceso» ya solo valen para el temporizador. `ai-reset-sentinel watch` queda encendido y añade una frontera: registros locales y cachés → lector. Sus controles: solo lectura fuera del directorio de estado; archivos regulares del propio usuario, con `O_NOFOLLOW` y sin salir del perfil; lectura incremental y acotada; líneas de más de 256 KiB saltadas; de los registros solo se extraen `rate_limits` y `timestamp`; red solo a loopback. La unidad `ai-reset-sentinel-watch.service` usa `ProtectSystem=strict` y `ProtectHome=read-only`, que en un gestor de usuario requieren espacios de nombres sin privilegios (§4.3); el instalador no selecciona un perfil alternativo. Las unidades reales están en `sentinel/systemd/`.
+
 ---
 
 ## 0. Origen: el fallo que corrige este diseño

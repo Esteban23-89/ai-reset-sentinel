@@ -173,10 +173,9 @@ class QuotaRealTests(unittest.TestCase):
         (self.fixtures / "usage.json").write_text(json.dumps(antigravity_usage(0.0, 3.0)))
         rc, out3 = self._run_check()
         self.assertEqual(rc, 0)
-        self.assertIn("Antigravity · Reinicio confirmado en tu cuota", out3)
-        self.assertIn("Cuenta 1 · Gemini semanal: bajó de 24,4 % a 0 % gastado (100 % libre)", out3)
-        self.assertIn("Cuenta 2 · Gemini semanal: bajó de 9 % a 3 % gastado (97 % libre)", out3)
-        self.assertIn("Qué hacer:", out3)
+        self.assertIn("Antigravity · 2 cuentas reiniciadas", out3)
+        self.assertIn("Cuenta 1 · solo Gemini semanal 24,4 % → 0 %", out3)
+        self.assertIn("Cuenta 2 · solo Gemini semanal 9 % → 3 %", out3)
 
         # Historial actualizado con el evento real corroborado.
         qhist3 = json.loads((self.state_dir / "quota_history.json").read_text())
@@ -212,8 +211,8 @@ class QuotaRealTests(unittest.TestCase):
         (self.fixtures / "usage.json").write_text(json.dumps(antigravity_usage(0.0, 15.0)))
         rc, out = self._run_check()
         self.assertEqual(rc, 0)
-        self.assertIn("Antigravity · Reinicio de cuota detectado (sin anuncio)", out)
-        self.assertIn("Cuenta 1 · Gemini semanal: bajó de 42 % a 0 % gastado (100 % libre)", out)
+        self.assertIn("Antigravity · Cuenta 1 reiniciada", out)
+        self.assertIn("Cuenta 1 · solo Gemini semanal 42 % → 0 %", out)
         self.assertNotIn("Cuenta 2", out)
 
         # Verificar que notify-send recibe --urgency=critical y --expire-time=0 para alertas críticas.
@@ -241,9 +240,9 @@ class QuotaRealTests(unittest.TestCase):
         (self.claude_dir / "claudeAgent-2.json").write_text(json.dumps(claude_cache_payload(52, 4)))
         rc, out = self._run_check()
         self.assertEqual(rc, 0)
-        self.assertIn("Claude · Reinicio de cuota detectado (sin anuncio)", out)
-        self.assertIn("Cuenta 1 · Cuota semanal: bajó de 30 % a 0 % gastado (100 % libre)", out)
-        self.assertIn("Cuenta 2 · Cuota semanal: bajó de 33 % a 4 % gastado (96 % libre)", out)
+        self.assertIn("Claude · 2 cuentas reiniciadas", out)
+        self.assertIn("Cuenta 1 · solo semanal 30 % → 0 %", out)
+        self.assertIn("Cuenta 2 · solo semanal 33 % → 4 %", out)
         self.assertEqual(tray.compute_status()[0], tray.ICON_ALERT)
         dash = (self.state_dir / "dashboard.html").read_text()
         self.assertIn("Claude · Cuenta 1", dash)
@@ -301,8 +300,8 @@ class QuotaRealTests(unittest.TestCase):
         (self.claude_dir / "claudeAgent.json").write_text(json.dumps(claude_cache_payload(40, 0)))
         rc, out = self._run_check()
         self.assertEqual(rc, 0)
-        self.assertIn("Claude · Reinicio confirmado en tu cuota", out)
-        self.assertIn("Cuenta 1 · Cuota semanal: bajó de 55 % a 0 % gastado (100 % libre)", out)
+        self.assertIn("Claude · Cuenta 1 reiniciada", out)
+        self.assertIn("Cuenta 1 · solo semanal 55 % → 0 %", out)
         qhist = json.loads((self.state_dir / "quota_history.json").read_text())
         self.assertTrue(qhist["events"][0]["corroborated"])
 

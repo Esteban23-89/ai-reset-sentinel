@@ -1,10 +1,9 @@
 name: Build Windows executable
 
+# Manual only: the program does not run on Windows yet. state.py imports fcntl and
+# relies on dir_fd, os.getuid and O_NOFOLLOW, so the smoke test fails.
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: read

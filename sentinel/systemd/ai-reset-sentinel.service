@@ -3,7 +3,9 @@ Description=AI Reset Sentinel
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/ai-reset-sentinel check --notify desktop
+# Optional user arguments. Installs and updates never overwrite this file.
+EnvironmentFile=-%E/ai-reset-sentinel/options.env
+ExecStart=%h/.local/bin/ai-reset-sentinel check --notify desktop $AI_RESET_SENTINEL_CHECK_OPTS
 Environment=PYTHONDONTWRITEBYTECODE=1
 StateDirectory=ai-reset-sentinel
 StateDirectoryMode=0700

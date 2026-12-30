@@ -5,16 +5,19 @@ import json
 import os
 import stat
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-from . import telemetry
+from . import notifier, telemetry
+from .parsers import clean
 
 LIMIT = 1900000
 FILES = {
     "state.json", "latest_alerts.json", "dashboard.html", "cc.json",
-    ".lock", "reviewed_alerts.json", "quota_history.json",
+    ".lock", ".quota.lock", "reviewed_alerts.json", "quota_history.json",
 }
 FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK
 
@@ -77,6 +80,29 @@ def locked(path):
             yield root
     finally:
         os.close(root)
+
+
+@contextmanager
+def quota_locked(root, timeout=5.0):
+    """Short lock for quota history. Accepts a state path or an already opened directory fd."""
+    owned = not isinstance(root, int)
+    fd = directory(root) if owned else root
+    try:
+        with opened(fd, ".quota.lock", True) as lock:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise
+                    time.sleep(min(0.05, remaining))
+            yield fd
+    finally:
+        if owned:
+            os.close(fd)
 
 
 def read(root, name="state.json"):
@@ -354,6 +380,54 @@ def _render_quota_history(quota_history):
     )
 
 
+def _fmt_delay(seconds):
+    if type(seconds) not in (int, float) or not 0 <= seconds < 10**8:
+        return ""
+    if seconds < 60:
+        return f"{round(seconds, 1):g}".replace(".", ",") + " s"
+    minutes, rest = divmod(round(seconds), 60)
+    if minutes < 60:
+        return f"{minutes} min {rest} s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes} min"
+
+
+def _render_reset_rounds(quota_history):
+    """Detected resets by round: estimated time, accounts and how late the alert was."""
+    if not isinstance(quota_history, dict):
+        return ""
+    rounds = {}
+    events = quota_history.get("events")
+    for index, event in enumerate(events if isinstance(events, list) else []):
+        if not isinstance(event, dict) or not isinstance(event.get("changes"), list):
+            continue
+        key = str(event.get("provider")), str(event.get("round_id") or event.get("id") or index)
+        rounds.setdefault(key, []).append(event)
+    zone = ZoneInfo("America/Santiago")
+    rows = []
+    for (provider, _), group in rounds.items():
+        when = notifier.estimated_time(group)
+        accounts = ", ".join(a["name"] for a in notifier.round_accounts(group)) or "Sin dato"
+        delays = [e["latency_seconds"] for e in group if _fmt_delay(e.get("latency_seconds"))]
+        delay = "Sin dato"
+        if delays:
+            low, high = _fmt_delay(min(delays)), _fmt_delay(max(delays))
+            delay = low if low == high else f"{low} a {high}"
+        stamp = f"{when.astimezone(zone):%d/%m %H:%M}" if when else "Sin dato"
+        cells = (stamp, notifier.provider_name(clean(provider, 24)), accounts, delay)
+        rows.append((when.timestamp() if when else 0,
+                     "".join(f"<td>{html.escape(cell)}</td>" for cell in cells)))
+    if not rows:
+        return ""
+    rows.sort(key=lambda row: row[0], reverse=True)
+    body = "".join(f"<tr>{cells}</tr>" for _, cells in rows[:10])
+    return (
+        '<section><h3>Reinicios detectados</h3><div class="card"><table class="qtable"><thead><tr>'
+        '<th>Hora estimada</th><th>Proveedor</th><th>Cuentas de la ronda</th>'
+        f'<th>Retraso del aviso</th></tr></thead><tbody>{body}</tbody></table></div></section>'
+    )
+
+
 def _dedupe_alerts(alerts):
     seen = {}
     rank = {"critica": 0, "alta": 1, "media": 2, "baja": 3}
@@ -489,12 +563,13 @@ def dashboard(payload, marks=None, quota_history=None):
         f'<div class="kpi{" hot" if pending else ""}"><b>{len(pending)}</b><span>Por revisar</span></div>'
         f'<div class="kpi"><b>{len(history)}</b><span>Avisos recientes</span></div>'
         f'<div class="kpi"><b>{len(rumors)}</b><span>Rumores y noticias</span></div>'
-        f'<div class="kpi"><b>15m</b><span>Frecuencia de chequeo</span></div>'
+        f'<div class="kpi"><b>15m</b><span>Revisión de anuncios</span></div>'
         '</div>'
         f'<section><h3>Reinicios anunciados / confirmados ({len(upcoming)})</h3><div class="grid">{upcoming_cards}</div></section>'
+        f'{_render_reset_rounds(quota_history)}'
         f'{quota_section}'
         f'<section><h3>Avisos recientes ({len(history)})</h3><div class="grid">{history_cards}</div></section>'
         f'{info_section}{rumor_section}'
-        '<footer>AI Reset Sentinel · 0 MB RAM en reposo (systemd timer) · Sin cookies ni scraping evasivo</footer>'
+        '<footer>AI Reset Sentinel · Sin cookies ni scraping evasivo</footer>'
         '</div></body></html>'
     )
