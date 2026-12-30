@@ -1,6 +1,6 @@
 # AI Reset Sentinel
 
-[![Versión v0.3.0](https://img.shields.io/badge/Versi%C3%B3n-v0.3.0-blue.svg)](CHANGELOG.md)
+[![Versión v0.3.1](https://img.shields.io/badge/Versi%C3%B3n-v0.3.1-blue.svg)](CHANGELOG.md)
 [![Python 3.11+ stdlib](https://img.shields.io/badge/Python-3.11%2B%20stdlib-3776AB?logo=python&logoColor=white)](#instalar)
 [![Solo lectura](https://img.shields.io/badge/Seguridad-Solo%20lectura-0A66C2)](#privacidad)
 [![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-yellow.svg)](LICENSE)

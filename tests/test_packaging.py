@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "sentinel" / "ai_reset_sentinel"
 UNITS = ROOT / "sentinel" / "systemd"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 WATCH = "ai-reset-sentinel-watch.service"
 CHECK = "ai-reset-sentinel.service"
 TIMER = "ai-reset-sentinel.timer"

@@ -32,7 +32,7 @@ def quota_lock(root, timeout=5.0):
     return state.quota_locked(root, timeout)
 
 
-def _load(root):
+def load_history(root):
     try:
         data = state.read(root, "quota_history.json")
     except (ValueError, RecursionError):
@@ -135,7 +135,7 @@ def quota_step(root, snapshot, now, announced=None):
         return min(at, now) if at else None
 
     with quota_lock(root):
-        history = _load(root)
+        history = load_history(root)
         latest = dict(history.get("latest") or {})
         old_events = list(history.get("events") or [])
         merged, checked_at, stale, found, first_seen = {}, {}, {}, {}, {}
@@ -239,7 +239,7 @@ def deliver(root, now, *, mode="desktop", sound=True, webhook=True, tz="America/
     """
     now = instant(now).replace(microsecond=0)
     with quota_lock(root):
-        history = _load(root)
+        history = load_history(root)
         events = [e for e in history.get("events") or [] if isinstance(e.get("delivery"), dict)]
         rounds, busy, changed = {}, set(), False
         for event in events:
@@ -295,7 +295,7 @@ def deliver(root, now, *, mode="desktop", sound=True, webhook=True, tz="America/
             result = None
         # Already shown: wait longer for a slow writer rather than showing it twice.
         with quota_lock(root, 30.0):
-            history = _load(root)
+            history = load_history(root)
             for event in history.get("events") or []:
                 delivery = event.get("delivery")
                 if (event.get("id") in ids and isinstance(delivery, dict)

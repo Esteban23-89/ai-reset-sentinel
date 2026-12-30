@@ -210,7 +210,7 @@ def run_watch(args):
 
 def run_check(args, sources, root):
     previous = state.read(root) if root is not None else {}
-    previous_quota = state.read(root, "quota_history.json") if root is not None else {}
+    previous_quota = live.load_history(root) if root is not None else {}
     seen = dict.fromkeys(previous.get("seen_keys", []))
     reminded = dict.fromkeys(previous.get("reminded_keys", []))
     folder = args.fixtures_dir

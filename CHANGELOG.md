@@ -1,5 +1,9 @@
 # Cambios
 
+## v0.3.1
+
+- El vigilante y `check` siguen funcionando si `quota_history.json` está dañado, tiene campos de tipo inesperado o es demasiado grande. Antes podían dejar de avisar hasta reparar el archivo a mano.
+
 ## v0.3.0
 
 Incluye todo lo hecho desde v0.2.1.

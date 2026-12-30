@@ -305,6 +305,20 @@ class QuotaRealTests(unittest.TestCase):
         qhist = json.loads((self.state_dir / "quota_history.json").read_text())
         self.assertTrue(qhist["events"][0]["corroborated"])
 
+    def test_damaged_quota_history_does_not_stop_check(self):
+        (self.fixtures / "now.txt").write_text("2026-12-28T20:19:00Z")
+        (self.fixtures / "geminireset-rss.xml").write_text(EMPTY_RSS)
+        (self.fixtures / "usage.json").write_text(json.dumps(antigravity_usage(24.4, 9.0)))
+        path = self.state_dir / "quota_history.json"
+        for content in ("{broken", "[]", '{"latest": {"a": {"provider": []}}, "events": [1]}'):
+            with self.subTest(content=content):
+                self.state_dir.mkdir(mode=0o700, exist_ok=True)
+                path.write_text(content)
+                path.chmod(0o600)
+                rc, _ = self._run_check()
+                self.assertEqual(rc, 0)
+                self.assertTrue(json.loads(path.read_text())["latest"])
+
     def test_quota_history_bounded_and_deduplicated(self):
         """El historial acota muestras (<= 160) y evita duplicar muestras iguales en < 1 h."""
         snap = quota_bridge.parse_usage_snapshot(json.dumps(antigravity_usage(10.0, 20.0)))
