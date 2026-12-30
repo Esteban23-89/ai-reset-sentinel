@@ -21,16 +21,22 @@ def classify(item, now=None, default_tz="America/Santiago"):
     negated = has(r"\b(?:(?:no|not|without)\s+(?:a\s+)?(?:quota\s+|usage\s+)?reset|sin reinicio)\b")
     maintenance = (re.search("release|changelog", source, re.I)
                    and has(r"\b(?:fix(?:es|ed|ing)?|bugs?|display)\b"))
+    feed_cat = item.get("feed_category", "").casefold()
+    confirmed_feed = (
+        feed_cat == "confirmed reset"
+        or (source == "geminireset-rss" and has(r"confirmed reset|reset stated as done or in progress"))
+    )
+
     if community:
         category, urgency = "rumor_o_pista", "media"
         confidence, kind = "baja", "rumor"
     elif item.get("completed"):
         category, urgency = "reinicio_global_reciente", "baja"
         deadline, local, precision = None, None, "sin_hora"
-    elif item.get("phase") == "complete":
+    elif item.get("phase") == "complete" or confirmed_feed:
         category, urgency = "reinicio_global_reciente", "alta"
         deadline, local, precision = None, None, "sin_hora"
-    elif has(r"\[limit change\]") or item.get("feed_category", "").casefold() == "limit change":
+    elif has(r"\[limit change\]") or feed_cat == "limit change":
         category, urgency = "cambio_de_limite", "media"
     elif maintenance or negated:
         category, urgency = "incidente_o_noticia", "baja"
@@ -53,7 +59,8 @@ def classify(item, now=None, default_tz="America/Santiago"):
         category, urgency = "cambio_de_limite", "media"
     else:
         category, urgency = "incidente_o_noticia", "baja"
-    return dict(item, categoria=category, urgencia=urgency, confianza=confidence,
+    extra = {"phase": "complete"} if confirmed_feed and not item.get("phase") else {}
+    return dict(item, **extra, categoria=category, urgencia=urgency, confianza=confidence,
                 source_type=kind, deadline_utc=deadline, deadline_local=local, precision=precision,
                 verificacion="rumor_sin_confirmar" if community else kind,
                 etiqueta="REFERENCIA_NO_EJECUTABLE")

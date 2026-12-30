@@ -206,10 +206,90 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(notifier.due(alert, seen, set(), late), "recordatorio")
         self.assertIsNone(notifier.due(alert, seen, set(), late, 100))
         self.assertIsNone(notifier.due(alert, seen, seen, late, 35))
-        body = notifier.message(alert, late, 35, "recordatorio")[1]
-        self.assertIn("saldo 65%", body)
-        self.assertIn("119 min", body)
+        title, body = notifier.message(alert, late, 35, "recordatorio")
+        self.assertEqual(title, "Codex · Recordatorio de reinicio")
+        self.assertEqual(body.splitlines(), [
+            "Plazo estimado · 21:00 CLST · 19 dic 2026",
+            "En 1 h 59 min",
+            "Vía AI Reset Alert",
+        ])
 
+    def test_desktop_notice_preserves_lines_and_escapes_each_line(self):
+        with patch.object(notifier.shutil, "which", return_value="notify-send"), patch.object(
+                notifier.subprocess, "run") as run:
+            notifier.notify("desktop", "Codex · Reinicio anunciado",
+                            "Hasta las 21:00 CLST\n<b> & 56 % de saldo", webhook=False, dashboard=True)
+            self.assertEqual(run.call_args.args[0][-1],
+                             "Hasta las 21:00 CLST\n&lt;b&gt; &amp; 56 % de saldo\nBandeja → Abrir dashboard")
+
+    def test_reset_states(self):
+        alert = example()
+        _, expired = notifier.message(alert, "2026-12-20T01:00:00Z", None, "inicial")
+        self.assertIn("Reinicio pendiente de confirmar", expired)
+        self.assertNotIn("En ", expired)
+        title, completed = notifier.message(dict(alert, phase="complete"), NOW, None, "inicial")
+        self.assertEqual(title, "Codex · Reinicio confirmado")
+        self.assertNotIn("Hasta las", completed)
+        self.assertNotIn("saldo", completed)
+        other = dict(alert, provider="antigravity")
+        self.assertIn("65 % de saldo", notifier.message(other, NOW, 35, "inicial")[1])
+        _, unknown = notifier.message(dict(alert, deadline_utc=None, deadline_local=None),
+                                      NOW, None, "inicial")
+        self.assertIn("Hora del reinicio por confirmar", unknown)
+        self.assertNotIn("% de saldo", unknown)
+
+    def test_bonus_notice_uses_short_detail_without_link(self):
+        alert = dict(example(), categoria="bono_o_credito_gratis",
+                     quote="Créditos disponibles. https://example.org/promo " + "a" * 160)
+        title, body = notifier.message(alert, NOW, None, "inicial")
+        self.assertEqual(title, "Codex · Créditos gratis")
+        self.assertTrue(body.startswith("Créditos disponibles."))
+        self.assertNotIn("https://", body)
+        self.assertLessEqual(len(body.splitlines()[0]), 121)
+
+
+    def test_christmas_dashboard(self):
+        alert = example()
+        title, body = notifier.message(alert, NOW, 35, "inicial")
+        self.assertEqual(title, "Codex · Reinicio anunciado")
+        self.assertTrue(body.startswith("Plazo estimado · 21:00 CLST · 19 dic 2026"))
+        card = state._render_card(cli.export(alert))
+        self.assertIn(QUOTE, card)
+        self.assertIn("https://x.com/example/status/1", card)
+        self.assertIn("Publicado ·", card)
+
+    def test_updated_deadline(self):
+        item = dict(example(), quote="Nuevo plazo: mañana a las 5pm PST", text="")
+        alert = classify(item, NOW)
+        title, body = notifier.message(alert, NOW, 100, "inicial")
+        self.assertEqual(title, "Codex · Nuevo plazo de reinicio")
+        self.assertIn("Plazo actualizado · 22:00 CLST", body)
+        self.assertNotIn("saldo", body)
+        self.assertIn("Nuevo plazo de reinicio", state._render_card(cli.export(alert)))
+        self.assertEqual(notifier.reset_stage(dict(alert, quote="¿Nuevo plazo?")), "announced")
+
+    def test_rollout_requires_explicit_evidence(self):
+        alert = classify(dict(example(), quote="Reset is rolling out now.", text=""), NOW)
+        title, body = notifier.message(alert, NOW, None, "inicial")
+        self.assertEqual(title, "Codex · Reinicio en despliegue")
+        self.assertNotIn("saldo", body)
+        self.assertIn("Reinicio en despliegue", state._render_card(cli.export(alert)))
+        for phrase in ("Reset is not rolling out now.", "Reset is rolling out now?", ""):
+            self.assertEqual(notifier.reset_stage(dict(alert, quote=phrase)), "announced")
+
+    def test_expiry_does_not_confirm(self):
+        late = "2026-12-20T00:00:00Z"
+        alert = classify(example(), late)
+        self.assertEqual(notifier.message(alert, late, None, "inicial")[0], "Codex · Plazo vencido")
+        row = cli.export(alert)
+        row.pop("reset_stage")
+        page = state.dashboard(dict(alerts=[row], generated_at=late))
+        self.assertIn("Reinicio sin confirmar", page)
+        self.assertNotIn("OCURRIDO", page)
+        self.assertNotIn("ya ocurrieron", page)
+        confirmed = classify(dict(alert, phase="complete"), late)
+        self.assertIn("Reinicio confirmado", state._render_card(cli.export(confirmed)))
+        self.assertNotIn("100 %", notifier.message(confirmed, late, 65, "inicial")[1])
 
 class Updates(unittest.TestCase):
     url = "https://github.com/Esteban23-89/ai-reset-sentinel/releases/tag/v0.10.0"
@@ -301,7 +381,8 @@ class Offline(unittest.TestCase):
         self.assertEqual({i["quote"] for i in history}, {QUOTE, "Back to 100%"})
         self.assertEqual({i["round_id"] for i in history}, {"1"})
         self.assertEqual(len({i["key"] for i in history}), 2)
-        self.assertEqual(output.getvalue().count("inicial"), 2)
+        self.assertEqual(output.getvalue().count("Codex · Reinicio anunciado"), 1)
+        self.assertEqual(output.getvalue().count("Codex · Reinicio confirmado"), 1)
         self.assertNotIn("recordatorio", output.getvalue())
 
     def test_future_and_source_budget(self):
@@ -311,7 +392,7 @@ class Offline(unittest.TestCase):
             RSS.replace("[Reset] Gemini", "Free credits").replace("05:41", "05:30"))
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(self.check_args()), 0)
-        self.assertIn("Free credits", output.getvalue())
+        self.assertIn("Codex · Créditos gratis", output.getvalue())
         history = json.loads((self.folder / "state.json").read_text())["history"]
         self.assertFalse(any(i["published_at"].startswith("2099") for i in history))
         self.assertEqual(len(history), 13)
@@ -359,12 +440,12 @@ class Offline(unittest.TestCase):
                 notifier, "fetch", side_effect=AssertionError) as post, contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(args), 0)
             self.assertEqual(cli.main(args), 0)
-            self.assertEqual(output.getvalue().count("inicial"), 1)
+            self.assertEqual(output.getvalue().count("Codex · Reinicio anunciado"), 1)
             source.unlink()
             (self.base / "now.txt").write_text("2026-12-19T22:01:00Z")
             self.assertEqual(cli.main(args), 1)
             self.assertEqual(cli.main(args), 1)
-            self.assertEqual(output.getvalue().count("recordatorio"), 1)
+            self.assertEqual(output.getvalue().count("Codex · Recordatorio de reinicio"), 1)
             fetch.assert_not_called()
             post.assert_not_called()
         for name in ("state.json", "latest_alerts.json", "cc.json", "dashboard.html"):

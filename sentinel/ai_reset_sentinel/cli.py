@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from collections import defaultdict
 from itertools import zip_longest
 from contextlib import nullcontext
@@ -10,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import net, notifier, quota_bridge, state
+from . import net, notifier, quota_bridge, state, telemetry
 from .classifier import classify
 from .parsers import (ROUND_URL, event_key, instant, iso, parse_airesetalert_html, parse_hn_json,
                       parse_rss_or_atom, timely)
@@ -19,15 +20,20 @@ from .sources import SOURCES
 
 def arguments(argv):
     parser = argparse.ArgumentParser(prog="ai-reset-sentinel")
-    parser.add_argument("command", choices=["check", "status", "render-html", "test-notify", "sources"])
+    parser.add_argument("command", choices=["check", "status", "render-html", "test-notify", "sources",
+                                            "test-sound", "utilization", "mark-reviewed"])
     base = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
     parser.add_argument("--state-dir", type=Path, default=Path(base) / "ai-reset-sentinel")
+    parser.add_argument("--key", action="append", default=[], help="Alerta a marcar como revisada")
     parser.add_argument("--tz", default="America/Santiago")
     parser.add_argument("--usage-url")
+    parser.add_argument("--claude-cache-dir", type=Path, default=None,
+                        help="Directorio solo lectura con cachés claudeAgent*.json")
     parser.add_argument("--notify", choices=["desktop", "none", "stdout"], default="desktop")
+    parser.add_argument("--no-sound", action="store_true", help="Silenciar los avisos críticos de escritorio")
     parser.add_argument("--fixtures-dir", type=Path, help="Offline: <source-id>.<format>, now.txt, usage.json")
     parser.add_argument("--remind-before-min", type=int, default=120)
-    for flag in ("no-community", "no-detail-fetch", "dry-run", "json", "export-cc-json"):
+    for flag in ("no-community", "no-detail-fetch", "no-claude-cache", "dry-run", "json", "export-cc-json"):
         parser.add_argument("--" + flag, action="store_true")
     args = parser.parse_args(argv)
     if args.usage_url:
@@ -85,8 +91,51 @@ def collect(args, sources, seen, now=None, closed=()):
     return ok, failed, items
 
 
+def _quota_alert_from_event(event):
+    provider = event["provider"]
+    prov_name = {"antigravity": "Antigravity", "claude": "Claude", "codex": "Codex"}.get(
+        provider, provider.capitalize())
+    corroborated = bool(event.get("corroborated"))
+    title = (
+        f"Reinicio confirmado en tu cuota de {prov_name}"
+        if corroborated else f"Reinicio real de cuota detectado en {prov_name} (sin anuncio)"
+    )
+    lines = notifier._format_quota_changes(event.get("changes") or [])
+    summary = " · ".join(line.lstrip("• ").strip() for line in lines)
+    return {
+        "key": event["id"],
+        "source": "quota-monitor",
+        "source_type": "local",
+        "provider": provider,
+        "title": title,
+        "text": summary,
+        "quote": "",
+        "published_at": event["observed_at"],
+        "url": "",
+        "reference_url": "",
+        "deadline_utc": None,
+        "deadline_local": None,
+        "precision": "minuto",
+        "categoria": "reinicio_cuota_detectado",
+        "urgencia": "critica",
+        "confianza": "alta",
+        "verificacion": "cuota_real",
+        "etiqueta": "REFERENCIA_NO_EJECUTABLE",
+        "corroborated": corroborated,
+        "quota_changes": event.get("changes") or [],
+    }
+
+
 def export(alert):
-    return dict(id=alert["key"], key=alert["key"], url=alert["url"], plan="", ends_at=None,
+    stage = {}
+    if alert["categoria"] in ("reinicio_global_inminente", "reinicio_global_reciente", "reinicio_cuota_detectado"):
+        stage["reset_stage"] = notifier.reset_stage(alert)
+    extra = {}
+    if alert.get("quota_changes"):
+        extra["quota_changes"] = alert["quota_changes"]
+    if "corroborated" in alert:
+        extra["corroborated"] = bool(alert["corroborated"])
+    return dict(**stage, **extra, id=alert["key"], key=alert["key"], url=alert["url"], plan="", ends_at=None,
                 provider=alert["provider"], title=alert["title"],
                 summary=alert.get("quote") or alert["text"], severity=alert["urgencia"],
                 confidence=alert["confianza"], source_url=alert.get("reference_url") or alert["url"],
@@ -98,19 +147,37 @@ def export(alert):
 
 def run_check(args, sources, root):
     previous = state.read(root) if root is not None else {}
+    previous_quota = state.read(root, "quota_history.json") if root is not None else {}
     seen = dict.fromkeys(previous.get("seen_keys", []))
     reminded = dict.fromkeys(previous.get("reminded_keys", []))
     folder = args.fixtures_dir
     if folder:
         clock = folder / "now.txt"
         now = instant(fixture(clock).decode().strip() if clock.exists() else "2026-12-19T06:00:00Z")
-        try:
-            usage = quota_bridge.parse_usage(fixture(folder / "usage.json"))
-        except Exception:
-            usage = None
+        usage_bytes = None
+        if (folder / "usage.json").exists():
+            try:
+                usage_bytes = fixture(folder / "usage.json")
+            except Exception:
+                usage_bytes = None
+        claude_dir = (
+            False if args.no_claude_cache
+            else (args.claude_cache_dir if args.claude_cache_dir is not None
+                  else (folder / "claude_caches" if (folder / "claude_caches").is_dir() else False))
+        )
+        usage_snapshot = quota_bridge.collect_usage_snapshot(
+            usage_bytes=usage_bytes, claude_cache_dir=claude_dir)
     else:
-        usage = quota_bridge.read_usage(args.usage_url)
+        claude_dir = False if args.no_claude_cache else args.claude_cache_dir
+        usage_snapshot = quota_bridge.collect_usage_snapshot(
+            args.usage_url, claude_cache_dir=claude_dir)
         now = datetime.now(UTC)
+
+    usage = quota_bridge.summarize_usage(usage_snapshot)
+    accounts_by_provider = defaultdict(list)
+    if usage_snapshot and usage_snapshot.get("accounts"):
+        for acc in usage_snapshot["accounts"]:
+            accounts_by_provider[acc["provider"]].append(acc)
 
     def group(item):
         return item["source"], item.get("round_id")
@@ -154,6 +221,45 @@ def run_check(args, sources, root):
             bucket.append(item)
     history = [i for batch in zip_longest(*buckets.values()) for i in batch if i][:80]
     alerts = [classify(i, now, args.tz) for i in history]
+
+    # Detect real quota resets by comparing current snapshot against previous quota history.
+    detected_resets = quota_bridge.detect_quota_resets(
+        previous_quota.get("latest") or {}, usage_snapshot, now)
+    new_quota_events = []
+    announced_providers = {
+        a["provider"] for a in alerts
+        if a["categoria"] in ("reinicio_global_inminente", "reinicio_global_reciente")
+        and a["urgencia"] in ("critica", "alta")
+        and abs((now - instant(a["published_at"])).total_seconds()) < 86400
+    }
+    for provider, changes in detected_resets.items():
+        ev_id = quota_bridge.quota_event_key(provider, changes)
+        new_quota_events.append({
+            "id": ev_id,
+            "observed_at": iso(now),
+            "provider": provider,
+            "corroborated": provider in announced_providers,
+            "changes": changes,
+        })
+
+    updated_quota = quota_bridge.update_quota_history(
+        previous_quota, usage_snapshot, now, events=new_quota_events)
+
+    # Project recent quota-detected events (last 24h) as high-priority alerts.
+    quota_alerts = []
+    seen_qids = set()
+    for ev in reversed(updated_quota.get("events") or []):
+        try:
+            age_s = (now - instant(ev["observed_at"])).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 0 <= age_s < 86400 and ev.get("id") not in seen_qids:
+            seen_qids.add(ev["id"])
+            quota_alerts.append(_quota_alert_from_event(ev))
+
+    # Prioritize quota-detected alerts first, then public alerts.
+    all_alerts = quota_alerts + alerts
+
     active = []
     errors = attempts = 0
     health = dict(last_run=iso(now), sources_ok=ok, sources_failed=failed, notify_failed=0)
@@ -165,7 +271,7 @@ def run_check(args, sources, root):
                 health, history=history, detail_offset=offset + 1,
                 seen_keys=list(seen)[-2000:], reminded_keys=list(reminded)[-2000:]))
 
-    for alert in alerts:
+    for alert in all_alerts:
         key = alert["key"]
         used = (usage or {}).get(alert["provider"])
         reason = notifier.due(alert, seen, reminded, now, used, args.remind_before_min)
@@ -185,12 +291,15 @@ def run_check(args, sources, root):
             if attempts >= 3:
                 continue
             attempts += 1
-            title, body = notifier.message(alert, now, used, reason)
+            prov_accounts = accounts_by_provider.get(alert["provider"])
+            title, body = notifier.message(alert, now, used, reason, accounts=prov_accounts)
             if not args.dry_run and (not folder or args.notify == "stdout"):
+                critical = notifier.is_critical(alert)
+                sound = critical and args.notify == "desktop" and not args.no_sound and not folder
                 if args.json and args.notify == "stdout":
                     print(title, body, file=sys.stderr)
-                elif not notifier.notify(args.notify, title, body, alert["urgencia"] == "critica",
-                                         webhook=not folder):
+                elif not notifier.notify(args.notify, title, body, critical,
+                                         webhook=not folder, dashboard=True, sound=sound):
                     errors += 1
                     continue
             if reason == "recordatorio" or (left is not None and 0 < left < args.remind_before_min):
@@ -200,11 +309,14 @@ def run_check(args, sources, root):
             save_state()
 
     save_state()
+    if root is not None:
+        state.write(root, "quota_history.json", updated_quota)
     payload = dict(schema_version="1.0", generated_at=iso(now), alerts=[export(a) for a in active],
                    **health)
     if root is not None:
         state.write(root, "latest_alerts.json", payload)
-        state.write(root, "dashboard.html", state.dashboard(payload))
+        state.write(root, "dashboard.html", state.dashboard(
+            payload, state.reviewed(root), updated_quota))
         if args.export_cc_json:
             state.write(root, "cc.json", dict(payload, alerts=[
                 dict(export(a), quote=a.get("quote", ""), text=a["text"]) for a in active]))
@@ -220,6 +332,29 @@ def run_check(args, sources, root):
     return int(not ok or errors > 0)
 
 
+def run_mark_reviewed(args):
+    # Save without the check lock: a running check may hold it while it waits for the network.
+    root = state.directory(args.state_dir)
+    try:
+        if not state.mark_reviewed(root, set(args.key)):
+            print("La alerta ya no está vigente.", file=sys.stderr)
+            return 1
+    finally:
+        os.close(root)
+    for _ in range(10):
+        try:
+            with state.locked(args.state_dir) as locked_root:
+                state.write(locked_root, "dashboard.html", state.dashboard(
+                    state.read(locked_root, "latest_alerts.json"),
+                    state.reviewed(locked_root),
+                    state.read(locked_root, "quota_history.json")))
+            break
+        except BlockingIOError:
+            time.sleep(0.2)
+    # If the lock stays busy, the running check renders the review when it finishes.
+    return 0
+
+
 def main(argv=None):
     args = arguments(argv)
     sources = [s for s in SOURCES if not (args.no_community and s.format == "json")]
@@ -228,17 +363,33 @@ def main(argv=None):
         if args.command == "sources":
             print(json.dumps([asdict(s) for s in sources], indent=2))
             return 0
+        if args.command == "test-sound":
+            if args.dry_run or args.fixtures_dir:
+                return 0
+            return int(not notifier.play_sound("reset"))
         if args.command == "test-notify":
             if args.dry_run or args.fixtures_dir:
                 return 0
-            return int(not notifier.notify(args.notify, "AI Reset Sentinel", "Aviso sintético", True))
+            return int(not notifier.notify(
+                args.notify, "AI Reset Sentinel", "Aviso sintético", True, sound=not args.no_sound))
+        if args.command == "mark-reviewed":
+            return run_mark_reviewed(args)
         with nullcontext(None) if args.dry_run else state.locked(args.state_dir) as root:
             if args.command == "check":
                 return run_check(args, sources, root)
             if root is None:
                 return 0
+            if args.command == "utilization":
+                history = state.read(root, "quota_history.json")
+                report = telemetry.compute_utilization_report(history, datetime.now(UTC))
+                print(json.dumps(report, ensure_ascii=False, indent=2) if args.json
+                      else telemetry.render_utilization_text(report))
+                return 0
             if args.command == "render-html":
-                state.write(root, "dashboard.html", state.dashboard(state.read(root, "latest_alerts.json")))
+                state.write(root, "dashboard.html", state.dashboard(
+                    state.read(root, "latest_alerts.json"),
+                    state.reviewed(root),
+                    state.read(root, "quota_history.json")))
             else:
                 info = state.read(root)
                 print(json.dumps({k: v for k, v in info.items()

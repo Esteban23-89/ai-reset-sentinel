@@ -6,10 +6,16 @@ import os
 import stat
 import tempfile
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
+from . import telemetry
+
 LIMIT = 1900000
-FILES = {"state.json", "latest_alerts.json", "dashboard.html", "cc.json", ".lock"}
+FILES = {
+    "state.json", "latest_alerts.json", "dashboard.html", "cc.json",
+    ".lock", "reviewed_alerts.json", "quota_history.json",
+}
 FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK
 
 
@@ -106,6 +112,53 @@ def write(root, name, obj):
                 pass
 
 
+UPCOMING = "reinicio_global_inminente"
+QUOTA_DETECTED = "reinicio_cuota_detectado"
+
+
+def is_actionable(alert):
+    """Alerts that must turn the tray red and stay on top until reviewed."""
+    if not isinstance(alert, dict):
+        return False
+    cat = str(alert.get("categoria") or "").strip().lower()
+    sev = str(alert.get("severity") or alert.get("urgencia") or "").strip().lower()
+    if cat in (UPCOMING, QUOTA_DETECTED):
+        return True
+    if cat == "reinicio_global_reciente" and sev in ("critica", "alta"):
+        return True
+    return False
+
+
+def reviewed(root):
+    """Map of alert key to the deadline it had when the user reviewed it."""
+    try:
+        data = read(root, "reviewed_alerts.json").get("reviewed")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def is_reviewed(alert, marks):
+    """A new deadline reopens the alert."""
+    key = alert.get("key")
+    return bool(key) and key in marks and marks[key] == alert.get("deadline_utc")
+
+
+def mark_reviewed(root, keys):
+    """Mark only the alerts the user was shown, if they are still current."""
+    marks = reviewed(root)
+    alerts = read(root, "latest_alerts.json").get("alerts") or []
+    current = {a["key"]: a.get("deadline_utc") for a in alerts
+               if a.get("key") in keys and is_actionable(a)}
+    if not current:
+        return 0
+    for key, deadline in current.items():
+        marks.pop(key, None)
+        marks[key] = deadline
+    write(root, "reviewed_alerts.json", {"reviewed": dict(list(marks.items())[-500:])})
+    return len(current)
+
+
 def _format_local_time(raw):
     text = str(raw or "").strip()
     if not text:
@@ -147,6 +200,8 @@ def _quote_label(url):
 
 def _source_label(raw):
     text = str(raw or "").strip().lower()
+    if text == "quota-monitor":
+        return "Cuota local real"
     if text.startswith("airesetalert"):
         return "airesetalert.com"
     if text.startswith("geminireset"):
@@ -156,13 +211,45 @@ def _source_label(raw):
     return str(raw or "fuente pública")
 
 
-def _render_card(alert, *, is_history=False):
+def _fmt_pct(value):
+    text = f"{float(value):.1f}".rstrip("0").rstrip(".")
+    return text.replace(".", ",") + " %"
+
+
+def _render_quota_changes(changes):
+    if not changes:
+        return ""
+    rows = []
+    for ch in changes[:6]:
+        acc = html.escape(str(ch.get("account_label") or ch.get("account_id") or "Cuenta"))
+        win = html.escape(str(ch.get("window_label") or ch.get("window_id") or "Cuota"))
+        prev_u = _fmt_pct(ch.get("prev_used", 0))
+        curr_u = _fmt_pct(ch.get("curr_used", 0))
+        free = _fmt_pct(ch.get("curr_free", 100 - float(ch.get("curr_used", 0))))
+        rows.append(
+            f'<li><b>{acc}</b> · {win}: bajó de <b>{prev_u}</b> a <b>{curr_u}</b> gastado '
+            f'<span class="free">({free} libre)</span></li>'
+        )
+    return f'<ul class="qchanges">{"".join(rows)}</ul>'
+
+
+def _render_card(alert, *, is_history=False, is_reviewed=False):
     severity = str(alert.get("severity") or alert.get("urgencia") or "baja").lower()
     if severity not in {"critica", "alta", "media", "baja"}:
         severity = "baja"
-    if is_history and severity in {"critica", "alta"}:
+    cat_raw = str(alert.get("categoria") or "").strip().lower()
+    if is_reviewed:
+        severity_cls = "reviewed"
+        badge_text = "✓ REVISADO"
+    elif is_history and severity in {"critica", "alta"}:
         severity_cls = "history"
-        badge_text = "OCURRIDO"
+        badge_text = "RECIENTE"
+    elif cat_raw == QUOTA_DETECTED:
+        severity_cls = "critica"
+        badge_text = "CUOTA REAL"
+    elif cat_raw == "reinicio_global_reciente" and alert.get("reset_stage") == "confirmed":
+        severity_cls = "critica"
+        badge_text = "CONFIRMADO"
     else:
         severity_cls = severity
         badge_text = "PRÓXIMO" if severity == "critica" else severity.upper()
@@ -175,32 +262,44 @@ def _render_card(alert, *, is_history=False):
     summary = html.escape(raw_summary)
     cat_map = {
         "reinicio_global_inminente": "Reinicio anunciado",
-        "reinicio_global_reciente": "Reinicio completado",
+        "reinicio_global_reciente": "Reinicio sin confirmar",
+        "reinicio_cuota_detectado": "Reinicio confirmado en tu cuota",
         "bono_o_credito_gratis": "Bono / crédito gratis",
         "cambio_de_limite": "Cambio de límite",
         "rumor_o_pista": "Rumor comunitario",
         "incidente_o_noticia": "Estado / noticia",
     }
+    if alert.get("categoria") in ("reinicio_global_inminente", "reinicio_global_reciente"):
+        stage = alert.get("reset_stage")
+        if stage == "confirmed":
+            cat_map["reinicio_global_reciente"] = "Reinicio confirmado"
+        elif stage == "rollout":
+            cat_map[alert["categoria"]] = "Reinicio en despliegue"
+        elif stage == "updated" and not is_history:
+            cat_map["reinicio_global_inminente"] = "Nuevo plazo de reinicio"
     conf_map = {
         "alta": ("Fuente oficial", "conf-alta"),
         "media": ("Vía rastreador", "conf-media"),
         "baja": ("Rumor sin confirmar", "conf-baja"),
     }
-    cat_raw = str(alert.get("categoria") or "").strip().lower()
     cat = html.escape(cat_map.get(cat_raw, cat_raw.replace("_", " ")))
     conf_raw = str(alert.get("confianza") or alert.get("confidence") or "media").strip().lower()
-    conf_label, conf_cls = conf_map.get(conf_raw, ("Vía rastreador", "conf-media"))
-    when_raw = alert.get("deadline_local") or _format_local_time(alert.get("published_at"))
+    if str(alert.get("verificacion") or "").lower() == "cuota_real":
+        conf_label, conf_cls = "Cuota real", "conf-alta"
+    else:
+        conf_label, conf_cls = conf_map.get(conf_raw, ("Vía rastreador", "conf-media"))
+    when_raw = _format_local_time(alert.get("published_at"))
     when = html.escape(str(when_raw or ""))
     source = html.escape(_source_label(alert.get("source")))
     href = _safe_href(alert.get("source_url") or alert.get("url"))
     link_html = f'<a class="btn" href="{href}" target="_blank" rel="noopener noreferrer">Abrir fuente ↗</a>' if href else ""
     quote_title = html.escape(_quote_label(alert.get("source_url") or alert.get("url")))
+    qchanges_html = _render_quota_changes(alert.get("quota_changes") or [])
     summary_html = (
         f'<blockquote class="quote"><span class="quote-lbl">{quote_title}</span>“{summary}”</blockquote>'
-        if summary else ""
+        if summary and not qchanges_html else ""
     )
-    deadline_html = f'<span class="deadline">Plazo: {html.escape(str(alert["deadline_local"]))}</span>' if alert.get("deadline_local") else ""
+    deadline_html = f'<span class="deadline">Plazo estimado: {html.escape(str(alert["deadline_local"]))}</span>' if alert.get("deadline_local") else ""
     return (
         f'<article class="card sev-{severity_cls}">'
         f'<div class="card-top"><span class="pill prov">{provider}</span>'
@@ -209,12 +308,49 @@ def _render_card(alert, *, is_history=False):
         f'<span class="pill {conf_cls}">{conf_label}</span></div>'
         f'<h2>{title}</h2>'
         f'{deadline_html}'
+        f'{qchanges_html}'
         f'{summary_html}'
         f'<div class="card-foot"><div class="chips">'
         f'<span class="chip">Fuente: {source}</span>'
-        f'<span class="chip time">{when}</span>'
+        f'<span class="chip time">Publicado · {when}</span>'
         f'</div>{link_html}</div>'
         f'</article>'
+    )
+
+
+def _render_quota_history(quota_history):
+    if not isinstance(quota_history, dict):
+        return ""
+    latest = quota_history.get("latest") or {}
+    if not latest:
+        return ""
+    rows = []
+    for key in sorted(latest.keys()):
+        entry = latest[key]
+        if not isinstance(entry, dict):
+            continue
+        prov = str(entry.get("provider") or "").lower()
+        if prov not in ("antigravity", "claude"):
+            continue
+        acc = html.escape(str(entry.get("account_label") or entry.get("account_id") or ""))
+        win = html.escape(str(entry.get("window_label") or entry.get("window_id") or ""))
+        used = float(entry.get("used_percent", 0))
+        free = max(0.0, round(100.0 - used, 2))
+        reset = html.escape(_format_local_time(entry.get("resets_at")) or "—")
+        rows.append(
+            f'<tr><td><b>{acc}</b></td><td>{win}</td>'
+            f'<td>{_fmt_pct(used)}</td><td class="free">{_fmt_pct(free)}</td><td>{reset}</td></tr>'
+        )
+    if not rows:
+        return ""
+    samples_count = len(quota_history.get("samples") or [])
+    events_count = len(quota_history.get("events") or [])
+    return (
+        f'<details class="fold" open><summary>Cuotas vigiladas · Antigravity y Claude '
+        f'({samples_count} muestras · {events_count} reinicios reales registrados)</summary>'
+        '<table class="qtable"><thead><tr><th>Cuenta</th><th>Ventana</th>'
+        '<th>Gastado</th><th>Libre</th><th>Próximo reinicio</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></details>'
     )
 
 
@@ -222,6 +358,11 @@ def _dedupe_alerts(alerts):
     seen = {}
     rank = {"critica": 0, "alta": 1, "media": 2, "baja": 3}
     for alert in alerts:
+        cat = str(alert.get("categoria") or "").strip().lower()
+        if cat == QUOTA_DETECTED:
+            dedupe_key = "quota:" + str(alert.get("key") or "")
+            seen[dedupe_key] = alert
+            continue
         prov = str(alert.get("provider") or "").strip().lower()
         pub = str(alert.get("published_at") or "").strip()
         if prov and len(pub) >= 16:
@@ -246,12 +387,11 @@ def _dedupe_alerts(alerts):
     return list(seen.values())
 
 
-def dashboard(payload):
+def dashboard(payload, marks=None, quota_history=None):
+    marks = marks or {}
     alerts = _dedupe_alerts(list(payload.get("alerts") or []))
-    upcoming = [
-        a for a in alerts
-        if str(a.get("categoria") or "").lower() == "reinicio_global_inminente"
-    ]
+    upcoming = [a for a in alerts if is_actionable(a)]
+    pending = [a for a in upcoming if not is_reviewed(a, marks)]
     history = [
         a for a in alerts
         if a not in upcoming and (
@@ -263,10 +403,15 @@ def dashboard(payload):
     rumors = [a for a in other if str(a.get("categoria") or "").lower() in {"rumor_o_pista", "incidente_o_noticia"}]
     info = [a for a in other if a not in rumors]
     generated = html.escape(_format_local_time(payload.get("generated_at")))
-    upcoming_cards = "".join(_render_card(a) for a in upcoming) or '<div class="empty">Sin reinicios globales pendientes o anunciados por ahora.</div>'
-    history_cards = "".join(_render_card(a, is_history=True) for a in history) or '<div class="empty">Sin reinicios ocurridos en este corte.</div>'
+    upcoming_cards = "".join(_render_card(a, is_reviewed=is_reviewed(a, marks)) for a in upcoming) or '<div class="empty">Sin reinicios globales pendientes o anunciados por ahora.</div>'
+    history_cards = "".join(_render_card(a, is_history=True) for a in history) or '<div class="empty">Sin avisos recientes.</div>'
     info_cards = "".join(_render_card(a) for a in info)
     rumor_cards = "".join(_render_card(a) for a in rumors)
+    quota_section = _render_quota_history(quota_history)
+    if quota_history:
+        report = telemetry.compute_utilization_report(
+            quota_history, payload.get("generated_at") or datetime.now(UTC))
+        quota_section += telemetry.render_utilization_html(report)
     info_section = f'<section><h3>Cambios de límite y avisos ({len(info)})</h3><div class="grid">{info_cards}</div></section>' if info else ""
     rumor_section = f'<details class="fold"><summary>Rumores y noticias secundarias ({len(rumors)})</summary><div class="grid">{rumor_cards}</div></details>' if rumors else ""
     css = (
@@ -293,6 +438,9 @@ def dashboard(payload):
         ".card.sev-critica{border-color:rgba(239,68,68,.85);box-shadow:0 0 0 1px rgba(239,68,68,.2) inset;}"
         ".card.sev-alta{border-color:rgba(245,158,11,.75);}"
         ".card.sev-history{border-color:rgba(148,163,184,.25);opacity:.92;}"
+        ".card.sev-reviewed{border-color:rgba(34,197,94,.4);}"
+        ".badge-reviewed{background:rgba(34,197,94,.16);color:#86efac;}"
+        ".logo.calm{border-color:rgba(34,197,94,.55);color:#22c55e;}"
         ".card-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;}"
         ".pill{font-size:.7rem;font-weight:700;padding:3px 9px;border-radius:999px;letter-spacing:.03em;}"
         ".prov{background:rgba(56,189,248,.14);color:#7dd3fc;text-transform:uppercase;}"
@@ -307,6 +455,12 @@ def dashboard(payload):
         ".conf-baja{margin-left:auto;background:rgba(245,158,11,.14);color:#fcd34d;border:1px solid rgba(245,158,11,.35);}"
         "h2{margin:0 0 8px;font-size:1.08rem;font-weight:700;}"
         ".deadline{display:inline-block;margin:2px 0 8px;padding:3px 10px;border-radius:8px;background:rgba(245,158,11,.18);color:#fde68a;font-size:.82rem;font-weight:600;}"
+        ".qchanges{margin:8px 0 12px;padding-left:18px;color:#e2e8f0;font-size:.9rem;}"
+        ".qchanges li{margin:4px 0;}"
+        ".free{color:#86efac;font-weight:600;}"
+        ".qtable{width:100%;border-collapse:collapse;margin-top:10px;font-size:.84rem;}"
+        ".qtable th,.qtable td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);}"
+        ".qtable th{color:var(--muted);font-weight:600;font-size:.76rem;text-transform:uppercase;}"
         ".quote{margin:8px 0 14px;padding:10px 14px;border-left:3px solid #38bdf8;background:rgba(15,23,42,.85);border-radius:0 10px 10px 0;color:#e2e8f0;font-size:.9rem;}"
         ".quote-lbl{display:block;font-size:.7rem;text-transform:uppercase;letter-spacing:.05em;color:#7dd3fc;font-weight:700;margin-bottom:4px;}"
         ".card-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}"
@@ -327,18 +481,19 @@ def dashboard(payload):
         '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
         f'<title>AI Reset Sentinel</title><style>{css}</style></head>'
         '<body><div class="wrap">'
-        '<header><div class="brand"><div class="logo">◉</div><div>'
+        f'<header><div class="brand"><div class="logo{"" if pending else " calm"}">◉</div><div>'
         '<h1>AI Reset Sentinel</h1>'
         f'<p class="sub">Solo lectura · actualizado {generated} · contenido externo no ejecutable</p>'
         '</div></div></header>'
         '<div class="kpis">'
-        f'<div class="kpi hot"><b>{len(upcoming)}</b><span>Próximos / anunciados</span></div>'
-        f'<div class="kpi"><b>{len(history)}</b><span>Historial de reinicios</span></div>'
+        f'<div class="kpi{" hot" if pending else ""}"><b>{len(pending)}</b><span>Por revisar</span></div>'
+        f'<div class="kpi"><b>{len(history)}</b><span>Avisos recientes</span></div>'
         f'<div class="kpi"><b>{len(rumors)}</b><span>Rumores y noticias</span></div>'
         f'<div class="kpi"><b>15m</b><span>Frecuencia de chequeo</span></div>'
         '</div>'
-        f'<section><h3>Reinicios anunciados / próximos ({len(upcoming)})</h3><div class="grid">{upcoming_cards}</div></section>'
-        f'<section><h3>Historial (ya ocurrieron) ({len(history)})</h3><div class="grid">{history_cards}</div></section>'
+        f'<section><h3>Reinicios anunciados / confirmados ({len(upcoming)})</h3><div class="grid">{upcoming_cards}</div></section>'
+        f'{quota_section}'
+        f'<section><h3>Avisos recientes ({len(history)})</h3><div class="grid">{history_cards}</div></section>'
         f'{info_section}{rumor_section}'
         '<footer>AI Reset Sentinel · 0 MB RAM en reposo (systemd timer) · Sin cookies ni scraping evasivo</footer>'
         '</div></body></html>'
