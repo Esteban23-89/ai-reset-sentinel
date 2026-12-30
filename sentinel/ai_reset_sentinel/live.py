@@ -35,14 +35,16 @@ def quota_lock(root, timeout=5.0):
 def _load(root):
     try:
         data = state.read(root, "quota_history.json")
-    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
-        data = {}  # damaged content: start a new baseline, without notices
+    except (ValueError, RecursionError):
+        data = {}  # damaged or oversized content: start a new baseline, without notices
     if not isinstance(data, dict):
         return {}
     latest, events, samples = (data.get(k) for k in ("latest", "events", "samples"))
-    data["latest"] = ({k: v for k, v in latest.items() if isinstance(v, dict)}
+    data["latest"] = ({k: v for k, v in latest.items() if isinstance(v, dict)
+                       and all(isinstance(v.get(f), str) for f in ("provider", "account_id", "window_id"))}
                       if isinstance(latest, dict) else {})
-    data["events"] = ([e for e in events if isinstance(e, dict)
+    data["events"] = ([e for e in events if isinstance(e, dict) and isinstance(e.get("id"), str)
+                       and isinstance(e.get("round_id") or "", str)
                        and isinstance(e.get("changes") or [], list)
                        and all(isinstance(c, dict) for c in e.get("changes") or [])]
                       if isinstance(events, list) else [])

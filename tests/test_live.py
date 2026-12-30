@@ -148,6 +148,24 @@ class DetectionTests(Base):
                 self.assertEqual(len(self.step(base + 10, account(1, 0, self.new, at(base + 9)))), 1)
                 self.assertEqual(self.deliver(base + 10), (0, 0))
 
+    def test_history_with_wrong_field_types_or_oversized_does_not_stop_the_watcher(self):
+        entry = {"provider": "codex", "account_id": "codex-1", "window_id": "secondary",
+                 "account_label": "Codex · Cuenta 1", "kind": "weekly", "used_percent": 5.0}
+        pending = {"changes": [], "detected_at": iso(at(0)), "delivery": {"state": "pending"}}
+        damaged = [{"latest": {"a": dict(entry, provider=[])}},
+                   {"latest": {"a": dict(entry, window_id={})}},
+                   {"latest": {"a": dict(entry, account_id=1), "b": dict(entry, account_id="codex-1")}},
+                   {"events": [dict(pending, id=[1])]},
+                   {"events": [dict(pending, id="e", round_id=[1])]},
+                   {"pad": "x" * (state.LIMIT + 1)}]
+        for index, content in enumerate(damaged):
+            with self.subTest(case=index):
+                (self.state_dir / "quota_history.json").write_text(json.dumps(content))
+                base = index * 100
+                self.assertEqual(self.step(base, account(1, 60, self.old, at(base))), [])
+                self.assertEqual(len(self.step(base + 10, account(1, 0, self.new, at(base + 9)))), 1)
+                self.assertEqual(self.deliver(base + 10), (0, 0))
+
     def test_deeply_nested_history_starts_a_new_baseline(self):
         (self.state_dir / "quota_history.json").write_text("[" * 200000)
         (self.state_dir / "quota_history.json").chmod(0o600)
